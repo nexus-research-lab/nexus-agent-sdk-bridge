@@ -52,7 +52,8 @@ func decodePermissionRuleValues(raw any) []permission.RuleValue {
 	return values
 }
 func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[string]any) map[string]any {
-	if c.options.Callbacks.PermissionHandler == nil {
+	opts := c.optionsSnapshot()
+	if opts.Callbacks.PermissionHandler == nil {
 		return map[string]any{
 			"behavior": "deny",
 			"message":  "permission handler is not configured",
@@ -86,7 +87,7 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 		permissionRequest.Review = &permission.Review{Status: jsonvalue.StringValue(review["status"]), Risk: jsonvalue.StringValue(review["risk"]), Authorization: jsonvalue.StringValue(review["authorization"]), Rationale: jsonvalue.StringValue(review["rationale"])}
 	}
 
-	decision, err := c.options.Callbacks.PermissionHandler(ctx, permissionRequest)
+	decision, err := opts.Callbacks.PermissionHandler(ctx, permissionRequest)
 	if err != nil {
 		return map[string]any{
 			"behavior": "deny",
@@ -102,6 +103,16 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 		response := map[string]any{
 			"behavior":     "allow",
 			"updatedInput": updatedInput,
+		}
+		if decision.AcceptFeedback != "" {
+			response["acceptFeedback"] = decision.AcceptFeedback
+		}
+		if len(decision.ContentBlocks) > 0 {
+			blocks := make([]map[string]any, len(decision.ContentBlocks))
+			for i, block := range decision.ContentBlocks {
+				blocks[i] = jsonvalue.CloneMap(block)
+			}
+			response["contentBlocks"] = blocks
 		}
 		if len(decision.UpdatedPermissions) > 0 {
 			response["updatedPermissions"] = append([]permission.Update(nil), decision.UpdatedPermissions...)
@@ -119,9 +130,16 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 			c.permissionErrors.set(toolUseID, errorCode)
 		}
 		// errorCode 是 nxs 的可选扩展；Claude Code 由 bridge 在结果消息上补写。
-		if normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS {
+		if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
 			response["errorCode"] = errorCode
 		}
+	}
+	if len(decision.ContentBlocks) > 0 {
+		blocks := make([]map[string]any, len(decision.ContentBlocks))
+		for i, block := range decision.ContentBlocks {
+			blocks[i] = jsonvalue.CloneMap(block)
+		}
+		response["contentBlocks"] = blocks
 	}
 	if decision.Interrupt {
 		response["interrupt"] = true
@@ -188,11 +206,11 @@ func (c *sessionCore) resolveHookCallback(
 
 func (c *sessionCore) resolveElicitation(ctx context.Context, request map[string]any) (map[string]any, error) {
 	elicitationRequest := protocol.DecodeElicitationRequest(request)
-
-	if c.options.Callbacks.ElicitationHandler == nil {
+	handler := c.optionsSnapshot().Callbacks.ElicitationHandler
+	if handler == nil {
 		return protocol.ElicitationResponse{Action: "decline"}.ContentMap(), nil
 	}
-	response, err := c.options.Callbacks.ElicitationHandler(ctx, elicitationRequest)
+	response, err := handler(ctx, elicitationRequest)
 	if err != nil {
 		return nil, err
 	}
@@ -200,11 +218,12 @@ func (c *sessionCore) resolveElicitation(ctx context.Context, request map[string
 }
 
 func (c *sessionCore) resolveUserDialog(ctx context.Context, request map[string]any) (map[string]any, error) {
-	if c.options.Callbacks.UserDialogHandler == nil {
+	handler := c.optionsSnapshot().Callbacks.UserDialogHandler
+	if handler == nil {
 		return nil, errors.New("user dialog handler is not configured")
 	}
 
-	response, err := c.options.Callbacks.UserDialogHandler(ctx, protocol.DecodeUserDialogRequest(request))
+	response, err := handler(ctx, protocol.DecodeUserDialogRequest(request))
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +231,12 @@ func (c *sessionCore) resolveUserDialog(ctx context.Context, request map[string]
 }
 
 func (c *sessionCore) resolveOAuthTokenRefresh(ctx context.Context) (map[string]any, error) {
-	if c.options.Callbacks.OAuthTokenHandler == nil {
+	handler := c.optionsSnapshot().Callbacks.OAuthTokenHandler
+	if handler == nil {
 		return nil, errors.New("oauth token handler is not configured")
 	}
 
-	accessToken, err := c.options.Callbacks.OAuthTokenHandler(ctx)
+	accessToken, err := handler(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -230,10 +250,11 @@ func (c *sessionCore) resolveOAuthTokenRefresh(ctx context.Context) (map[string]
 	}, nil
 }
 func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
+	opts := c.optionsSnapshot()
 	request := protocol.ControlRequest{
 		Subtype: "initialize",
 	}
-	if normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS {
+	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
 		request.ProtocolCapabilities = []string{
 			hookResponseAckProtocolCapability,
 			subagentControlProtocolCapability,
@@ -259,72 +280,72 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		}
 	}
 
-	if c.options.Sandbox != nil && c.options.Sandbox.RequireSandbox {
+	if opts.Sandbox != nil && opts.Sandbox.RequireSandbox {
 		request.RequiredSandbox = true
-		request.RequiredSandboxFileTools = c.options.Sandbox.RequireFileTools
-		request.RequiredSandboxSearchTools = c.options.Sandbox.RequireSearchTools
-		request.RequiredSandboxMediaFiles = c.options.Sandbox.RequireMediaFiles
-		request.RequiredSandboxMediaNetwork = c.options.Sandbox.RequireMediaNetwork
-		request.RequiredSandboxMCPNetwork = c.options.Sandbox.RequireMCPNetwork
-		request.RequiredSandboxMCPHelpers = c.options.Sandbox.RequireMCPHelpers
-		request.RequiredSandboxMCPStdio = c.options.Sandbox.RequireMCPStdio
-		request.RequiredSandboxNotebookFiles = c.options.Sandbox.RequireNotebookFiles
-		request.RequiredSandboxSkillFiles = c.options.Sandbox.RequireSkillFiles
-		request.RequiredSandboxContextFiles = c.options.Sandbox.RequireContextFiles
-		request.RequiredSandboxProjectFiles = c.options.Sandbox.RequireProjectFiles
-		request.RequiredSandboxManagedPolicy = c.options.Sandbox.RequireManagedPolicy
-		request.RequiredSandboxSettingsFiles = c.options.Sandbox.RequireSettingsFiles
-		request.RequiredSandboxSettingsWrites = c.options.Sandbox.RequireSettingsWrites
-		request.RequiredSandboxResources = c.options.Sandbox.Resources
-		request.SandboxPolicy = sandboxSettingsMap(c.options.Sandbox)
+		request.RequiredSandboxFileTools = opts.Sandbox.RequireFileTools
+		request.RequiredSandboxSearchTools = opts.Sandbox.RequireSearchTools
+		request.RequiredSandboxMediaFiles = opts.Sandbox.RequireMediaFiles
+		request.RequiredSandboxMediaNetwork = opts.Sandbox.RequireMediaNetwork
+		request.RequiredSandboxMCPNetwork = opts.Sandbox.RequireMCPNetwork
+		request.RequiredSandboxMCPHelpers = opts.Sandbox.RequireMCPHelpers
+		request.RequiredSandboxMCPStdio = opts.Sandbox.RequireMCPStdio
+		request.RequiredSandboxNotebookFiles = opts.Sandbox.RequireNotebookFiles
+		request.RequiredSandboxSkillFiles = opts.Sandbox.RequireSkillFiles
+		request.RequiredSandboxContextFiles = opts.Sandbox.RequireContextFiles
+		request.RequiredSandboxProjectFiles = opts.Sandbox.RequireProjectFiles
+		request.RequiredSandboxManagedPolicy = opts.Sandbox.RequireManagedPolicy
+		request.RequiredSandboxSettingsFiles = opts.Sandbox.RequireSettingsFiles
+		request.RequiredSandboxSettingsWrites = opts.Sandbox.RequireSettingsWrites
+		request.RequiredSandboxResources = opts.Sandbox.Resources
+		request.SandboxPolicy = sandboxSettingsMap(opts.Sandbox)
 	}
 
-	if hooks := c.buildHookInitialization(); len(hooks) > 0 {
+	if hooks := c.buildHookInitialization(opts); len(hooks) > 0 {
 		request.Hooks = hooks
 	}
-	if len(c.options.Agents) > 0 {
-		request.Agents = agent.EncodeDefinitions(c.options.Agents)
+	if len(opts.Agents) > 0 {
+		request.Agents = agent.EncodeDefinitions(opts.Agents)
 	}
 	if registry := c.currentSDKMCPServers(); len(registry) > 0 {
 		request.SDKMCPServers = sortedKeys(registry)
 	}
-	if schema := c.options.outputSchema(); len(schema) > 0 {
+	if schema := opts.outputSchema(); len(schema) > 0 {
 		request.JSONSchema = schema
 	}
-	if skills := c.options.Skills.controlValue(); skills != nil {
+	if skills := opts.Skills.controlValue(); skills != nil {
 		request.Skills = skills
 	}
 	request.DisabledSkills = append(
 		[]string(nil),
-		c.options.Skills.DisabledNames...,
+		opts.Skills.DisabledNames...,
 	)
-	if c.options.System.Text != "" {
-		request.SystemPrompt = c.options.System.Text
+	if opts.System.Text != "" {
+		request.SystemPrompt = opts.System.Text
 	}
-	if appendPrompt := combinedSystemAppendPrompt(c.options.System); appendPrompt != "" {
+	if appendPrompt := combinedSystemAppendPrompt(opts.System); appendPrompt != "" {
 		request.AppendSystemPrompt = appendPrompt
 	}
-	if normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS {
-		if staticPrompt := strings.TrimSpace(c.options.System.AppendStatic); staticPrompt != "" {
+	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
+		if staticPrompt := strings.TrimSpace(opts.System.AppendStatic); staticPrompt != "" {
 			request.AppendSystemPromptStatic = staticPrompt
 		}
-		if dynamicPrompt := strings.TrimSpace(c.options.System.AppendDynamic); dynamicPrompt != "" {
+		if dynamicPrompt := strings.TrimSpace(opts.System.AppendDynamic); dynamicPrompt != "" {
 			request.AppendSystemPromptDynamic = dynamicPrompt
 		}
 	}
-	if c.options.System.ExcludeDynamicSections != nil {
-		request.ExcludeDynamicSections = c.options.System.ExcludeDynamicSections
+	if opts.System.ExcludeDynamicSections != nil {
+		request.ExcludeDynamicSections = opts.System.ExcludeDynamicSections
 	}
-	if c.options.System.AgentProgressSummaries != nil {
-		request.AgentProgressSummaries = c.options.System.AgentProgressSummaries
+	if opts.System.AgentProgressSummaries != nil {
+		request.AgentProgressSummaries = opts.System.AgentProgressSummaries
 	}
 	return request
 }
 
-func (c *sessionCore) buildHookInitialization() map[string]any {
+func (c *sessionCore) buildHookInitialization(opts Options) map[string]any {
 	result := map[string]any{}
-	matchersByEvent := c.options.Hooks.Matchers
-	if normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude {
+	matchersByEvent := opts.Hooks.Matchers
+	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeClaude {
 		matchersByEvent = cloneHooks(matchersByEvent)
 		if matchersByEvent == nil {
 			matchersByEvent = map[hook.Event][]hook.Matcher{}
@@ -394,6 +415,10 @@ func (c *sessionCore) handleControlResponse(payload map[string]any) {
 }
 
 func (c *sessionCore) handleControlRequest(payload map[string]any) {
+	c.handleControlRequestFor(c.currentStreams(), c.currentTransport(), payload)
+}
+
+func (c *sessionCore) handleControlRequestFor(streams *sessionStreams, activeTransport Transport, payload map[string]any) {
 	requestID := jsonvalue.StringValue(payload["request_id"])
 	request := jsonvalue.MapValue(payload["request"])
 	if requestID == "" || len(request) == 0 {
@@ -414,24 +439,24 @@ func (c *sessionCore) handleControlRequest(payload map[string]any) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, response))
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
 	case "hook_callback":
 		response, onApplied, err := c.resolveHookCallback(ctx, request)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			c.writeControlResponse(protocol.NewControlErrorResponse(requestID, err.Error()))
+			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
 			return
 		}
 		if onApplied != nil && c.supports(CapabilityHookResponseAck) {
 			c.hookAppliedAcks.set(requestID, onApplied)
-			if !c.isConnected() {
+			if !c.isConnected() || c.currentStreams() != streams {
 				c.hookAppliedAcks.pop(requestID)
 				return
 			}
 		}
-		if err := c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, response)); err != nil {
+		if err := c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response)); err != nil {
 			c.hookAppliedAcks.pop(requestID)
 		}
 	case "mcp_message":
@@ -440,10 +465,10 @@ func (c *sessionCore) handleControlRequest(payload map[string]any) {
 			return
 		}
 		if err != nil {
-			c.writeControlResponse(protocol.NewControlErrorResponse(requestID, err.Error()))
+			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
 			return
 		}
-		c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, map[string]any{
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, map[string]any{
 			"mcp_response": response,
 		}))
 	case "elicitation":
@@ -452,43 +477,53 @@ func (c *sessionCore) handleControlRequest(payload map[string]any) {
 			return
 		}
 		if err != nil {
-			c.writeControlResponse(protocol.NewControlErrorResponse(requestID, err.Error()))
+			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
 			return
 		}
-		c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, response))
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
 	case "request_user_dialog":
 		response, err := c.resolveUserDialog(ctx, request)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			c.writeControlResponse(protocol.NewControlErrorResponse(requestID, err.Error()))
+			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
 			return
 		}
-		c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, response))
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
 	case "oauth_token_refresh":
 		response, err := c.resolveOAuthTokenRefresh(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			c.writeControlResponse(protocol.NewControlErrorResponse(requestID, err.Error()))
+			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
 			return
 		}
-		c.writeControlResponse(protocol.NewControlSuccessResponse(requestID, response))
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
 	default:
-		c.writeControlResponse(
+		_ = c.writeControlResponse(
+			ctx,
+			streams,
+			activeTransport,
 			protocol.NewControlErrorResponse(requestID, fmt.Sprintf("unsupported control request subtype: %s", subtype)),
 		)
 	}
 }
 
-func (c *sessionCore) writeControlResponse(payload any) error {
-	if c.transport == nil {
+func (c *sessionCore) writeControlResponse(ctx context.Context, streams *sessionStreams, activeTransport Transport, payload any) error {
+	// 会话已断开或已切换到新代次时直接放弃响应，避免向已关闭管道写入并污染新代次的 readErr。
+	if ctx.Err() != nil || !c.isConnected() || c.currentStreams() != streams {
+		return ErrNotConnected
+	}
+	if activeTransport == nil {
 		c.markTransportFailed(ErrNotConnected)
 		return ErrNotConnected
 	}
-	if err := c.transport.WriteJSON(payload); err != nil {
+	if err := activeTransport.WriteJSON(payload); err != nil {
+		if ctx.Err() != nil || !c.isConnected() || c.currentStreams() != streams {
+			return ErrNotConnected
+		}
 		wrapped := fmt.Errorf("client: send control response failed: %w", err)
 		c.markTransportFailed(wrapped)
 		return wrapped
@@ -529,14 +564,19 @@ func (c *sessionCore) sendControlRequest(
 	request protocol.ControlRequest,
 	timeout time.Duration,
 ) (map[string]any, error) {
-	if c.transport == nil {
+	if !c.isConnected() {
+		return nil, ErrNotConnected
+	}
+	streams := c.currentStreams()
+	activeTransport := c.currentTransport()
+	if activeTransport == nil {
 		return nil, ErrNotConnected
 	}
 
 	requestID := c.pendingRequests.nextID()
 	waiter := c.pendingRequests.register(requestID)
 
-	if err := c.transport.WriteJSON(protocol.NewControlRequestEnvelope(requestID, request)); err != nil {
+	if err := activeTransport.WriteJSON(protocol.NewControlRequestEnvelope(requestID, request)); err != nil {
 		c.pendingRequests.delete(requestID)
 		if transport.IsTransportWriteFailure(err) {
 			c.markTransportFailed(fmt.Errorf("client: send control request failed: %w", err))
@@ -554,21 +594,29 @@ func (c *sessionCore) sendControlRequest(
 	select {
 	case result := <-waiter:
 		return result.Response, result.Err
+	case <-streams.readDone:
+		select {
+		case result := <-waiter:
+			return result.Response, result.Err
+		default:
+		}
+		c.pendingRequests.delete(requestID)
+		return nil, joinErrors(c.getReadError(), ErrNotConnected)
 	case <-waitContext.Done():
 		waitErr := fmt.Errorf("client: control request %s (%s): %w", request.Subtype, requestID, waitContext.Err())
 		if !c.pendingRequests.delete(requestID) {
 			return nil, waitErr
 		}
-		cancelErr := c.writeControlCancelRequest(requestID)
+		cancelErr := c.writeControlCancelRequest(activeTransport, requestID)
 		return nil, joinErrors(waitErr, cancelErr)
 	}
 }
 
-func (c *sessionCore) writeControlCancelRequest(requestID string) error {
-	if c.transport == nil {
+func (c *sessionCore) writeControlCancelRequest(activeTransport Transport, requestID string) error {
+	if activeTransport == nil {
 		return ErrNotConnected
 	}
-	if err := c.transport.WriteJSON(protocol.NewControlCancelRequest(requestID)); err != nil {
+	if err := activeTransport.WriteJSON(protocol.NewControlCancelRequest(requestID)); err != nil {
 		wrapped := fmt.Errorf("client: send control cancel request failed: %w", err)
 		if transport.IsTransportWriteFailure(err) {
 			c.markTransportFailed(wrapped)

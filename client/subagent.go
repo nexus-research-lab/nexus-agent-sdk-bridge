@@ -18,6 +18,9 @@ func (c *SessionControl) ControlSubagent(ctx context.Context, toolUseID, operati
 	if !core.supports(CapabilitySubagentControl) {
 		return nil, &UnsupportedCapabilityError{Capability: CapabilitySubagentControl}
 	}
+	if !core.isConnected() {
+		return nil, ErrNotConnected
+	}
 	return core.sendControlRequest(ctx, protocol.ControlRequest{
 		Subtype: "subagent_control", ToolUseID: toolUseID, Operation: operation, Input: input,
 	}, 0)

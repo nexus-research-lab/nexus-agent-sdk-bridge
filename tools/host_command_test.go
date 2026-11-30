@@ -148,6 +148,73 @@ sleep 1
 	}
 }
 
+func TestNewTypedNilHandlerReturnsErrorWithoutPanic(t *testing.T) {
+	type input struct {
+		Name string `json:"name"`
+	}
+	def, err := NewTyped[input]("nil_typed", "desc", nil)
+	if err != nil {
+		t.Fatalf("NewTyped() error = %v", err)
+	}
+	if _, err := def.Call(context.Background(), map[string]any{"name": "x"}, nil); err == nil || !strings.Contains(err.Error(), "handler is nil") {
+		t.Fatalf("Call() error = %v, want handler is nil error", err)
+	}
+}
+
+func TestHostCommandToolClonesEnvAndHandlesParentDeadlineAndSubprocessCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	env := map[string]string{"CUSTOM_MARKER": "original"}
+	script := writeHostCommandScript(t, `#!/bin/sh
+printf '%s' "$CUSTOM_MARKER"
+`)
+	tool, err := NewHostCommandTool(HostCommandOptions{
+		Name:    "env_echo",
+		Command: script,
+		Env:     env,
+	})
+	if err != nil {
+		t.Fatalf("NewHostCommandTool() error = %v", err)
+	}
+	env["CUSTOM_MARKER"] = "mutated"
+
+	result, err := tool.Call(context.Background(), map[string]any{}, nil)
+	if err != nil {
+		t.Fatalf("Call() error = %v", err)
+	}
+	if got := result.Content[0]["text"]; got != "original" {
+		t.Fatalf("env value = %#v, want original", got)
+	}
+
+	// 父 ctx 超时且 Timeout==0 时不得输出 "after 0s"，且后台子进程不应阻塞返回。
+	sleepScript := writeHostCommandScript(t, `#!/bin/sh
+sleep 30 &
+wait
+`)
+	sleepTool, err := NewHostCommandTool(HostCommandOptions{
+		Name:    "sleep_parent_deadline",
+		Command: sleepScript,
+	})
+	if err != nil {
+		t.Fatalf("NewHostCommandTool(sleep) error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	timeoutRes, err := sleepTool.Call(ctx, map[string]any{}, nil)
+	if err != nil {
+		t.Fatalf("Call(timeout) error = %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("host command hung waiting for child process after cancel: %v", time.Since(start))
+	}
+	text, _ := timeoutRes.Content[0]["text"].(string)
+	if !timeoutRes.IsError || !strings.Contains(text, "timed out") || strings.Contains(text, "0s") {
+		t.Fatalf("timeout result = %#v, want timed out without 0s", timeoutRes)
+	}
+}
+
 func writeHostCommandScript(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "host-tool.sh")

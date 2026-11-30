@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -37,11 +38,12 @@ func NewHostCommandTool(options HostCommandOptions, toolOptions ...ToolOption) (
 	if schema == nil {
 		schema = map[string]any{"type": "object", "properties": map[string]any{}}
 	}
+	envCopy := maps.Clone(options.Env)
 	timeout := options.Timeout
 	return New(name, options.Description, schema, func(ctx context.Context, input map[string]any, _ *Context) (Result, error) {
 		return runHostCommandTool(ctx, hostCommandRunOptions{
 			Command:          command,
-			Env:              options.Env,
+			Env:              envCopy,
 			Input:            input,
 			Timeout:          timeout,
 			WorkingDirectory: options.WorkingDirectory,
@@ -86,7 +88,11 @@ func runHostCommandTool(ctx context.Context, options hostCommandRunOptions) (Res
 		message := strings.TrimSpace(stderr.String())
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
-			message = fmt.Sprintf("host command timed out after %s", options.Timeout)
+			if options.Timeout > 0 {
+				message = fmt.Sprintf("host command timed out after %s", options.Timeout)
+			} else {
+				message = "host command timed out"
+			}
 		case message == "":
 			message = err.Error()
 		}
@@ -96,10 +102,14 @@ func runHostCommandTool(ctx context.Context, options hostCommandRunOptions) (Res
 }
 
 func hostCommand(ctx context.Context, command string) *exec.Cmd {
+	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		return exec.CommandContext(ctx, "cmd", "/C", command)
+		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", command)
 	}
-	return exec.CommandContext(ctx, "sh", "-c", command)
+	configureHostCommand(cmd)
+	return cmd
 }
 
 func parseHostCommandResult(output []byte) Result {

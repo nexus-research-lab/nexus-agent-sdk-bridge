@@ -35,6 +35,10 @@ func (d Definition) Clone() Definition {
 	d.MCPServers = jsonvalue.CloneAnySlice(d.MCPServers)
 	d.RequiredMCPServers = append([]string(nil), d.RequiredMCPServers...)
 	d.Skills = append([]string(nil), d.Skills...)
+	if d.Background != nil {
+		background := *d.Background
+		d.Background = &background
+	}
 	d.Effort = jsonvalue.CloneValue(d.Effort)
 	return d
 }

@@ -15,10 +15,6 @@ type sessionLifecycle struct {
 	connectedMu sync.RWMutex
 	connected   bool
 
-	inputCloseOnce   sync.Once
-	firstResultOnce  sync.Once
-	sessionReadyOnce sync.Once
-
 	stateMu            sync.RWMutex
 	sessionID          string
 	readErr            error
@@ -57,22 +53,7 @@ func (l *sessionLifecycle) setConnected(connected bool) {
 	l.connectedMu.Unlock()
 }
 
-func (l *sessionLifecycle) inputCloseOnceDo(fn func()) {
-	l.inputCloseOnce.Do(fn)
-}
-
-func (l *sessionLifecycle) firstResultOnceDo(fn func()) {
-	l.firstResultOnce.Do(fn)
-}
-
-func (l *sessionLifecycle) sessionReadyOnceDo(fn func()) {
-	l.sessionReadyOnce.Do(fn)
-}
-
 func (l *sessionLifecycle) resetRuntimeState(sessionID string) {
-	l.inputCloseOnce = sync.Once{}
-	l.firstResultOnce = sync.Once{}
-	l.sessionReadyOnce = sync.Once{}
 	l.setInputStreamActive(false)
 	l.stateMu.Lock()
 	l.sessionID = sessionID
@@ -160,10 +141,14 @@ func (l *sessionLifecycle) inputStreamActiveValue() bool {
 	return l.inputStreamActive
 }
 
+// sessionStreams 归属单次连接代次；重连时分配新实例，避免就地覆盖运行中的通道与 sync.Once。
 type sessionStreams struct {
 	buffer int
 
-	messages            chan protocol.ReceivedMessage
+	emitMu         sync.RWMutex
+	messagesClosed bool
+	messages       chan protocol.ReceivedMessage
+
 	readStop            chan struct{}
 	readDone            chan struct{}
 	readClaimed         bool // 连接锁保护；Start 受理后，读取循环或启动失败路径负责关闭 readDone。
@@ -171,33 +156,73 @@ type sessionStreams struct {
 	firstResult         chan struct{}
 	initialSessionReady chan struct{}
 	inputClosed         chan struct{}
+
+	inputCloseOnce   sync.Once
+	firstResultOnce  sync.Once
+	sessionReadyOnce sync.Once
 }
 
 // sessionCloseState 只属于创建它的 streams 代际。迟到的 Close 完成只写
-// 自己的状态，不能污染 reset 后的新会话。
+// 自己的状态，不能污染重建后的新会话。
 type sessionCloseState struct {
 	done chan struct{}
 	err  error
 }
 
 func newSessionStreams(buffer int) *sessionStreams {
-	streams := &sessionStreams{buffer: buffer}
-	streams.reset()
-	return streams
+	if buffer <= 0 {
+		buffer = 64
+	}
+	return &sessionStreams{
+		buffer:              buffer,
+		messages:            make(chan protocol.ReceivedMessage, buffer),
+		readStop:            make(chan struct{}),
+		readDone:            make(chan struct{}),
+		firstResult:         make(chan struct{}),
+		initialSessionReady: make(chan struct{}),
+		inputClosed:         make(chan struct{}),
+	}
 }
 
-func (s *sessionStreams) reset() {
-	if s.buffer <= 0 {
-		s.buffer = 64
+// closeMessages 安全关闭消息通道，与并发 tryEmit 互斥。
+func (s *sessionStreams) closeMessages() {
+	s.emitMu.Lock()
+	if !s.messagesClosed {
+		s.messagesClosed = true
+		close(s.messages)
 	}
-	s.messages = make(chan protocol.ReceivedMessage, s.buffer)
-	s.readStop = make(chan struct{})
-	s.readDone = make(chan struct{})
-	s.readClaimed = false
-	s.closeState = nil
-	s.firstResult = make(chan struct{})
-	s.initialSessionReady = make(chan struct{})
-	s.inputClosed = make(chan struct{})
+	s.emitMu.Unlock()
+}
+
+// tryEmit 非阻塞写入旁路消息（如 stderr 派生的 api_retry），通道关闭后直接丢弃。
+func (s *sessionStreams) tryEmit(message protocol.ReceivedMessage) {
+	s.emitMu.RLock()
+	defer s.emitMu.RUnlock()
+	if s.messagesClosed {
+		return
+	}
+	select {
+	case s.messages <- message:
+	case <-s.readStop:
+	case <-s.readDone:
+	default:
+	}
+}
+
+func (s *sessionStreams) signalFirstResult() {
+	s.firstResultOnce.Do(func() {
+		close(s.firstResult)
+	})
+}
+
+func (s *sessionStreams) signalInitialSessionReady() {
+	s.sessionReadyOnce.Do(func() {
+		close(s.initialSessionReady)
+	})
+}
+
+func (s *sessionStreams) closeInputOnce(fn func()) {
+	s.inputCloseOnce.Do(fn)
 }
 
 type controlWaitResult struct {
@@ -304,10 +329,26 @@ func (i *inflightControlRequests) cancel(requestID string) bool {
 	return ok
 }
 
-func (i *inflightControlRequests) reset() {
+// cancelAll 取消当前所有在途控制回调，防止断连后挂起的宿主回调泄漏 goroutine。
+func (i *inflightControlRequests) cancelAll() {
 	i.mu.Lock()
-	i.cancels = map[string]context.CancelFunc{}
+	if len(i.cancels) == 0 {
+		i.mu.Unlock()
+		return
+	}
+	cancels := make([]context.CancelFunc, 0, len(i.cancels))
+	for requestID, cancel := range i.cancels {
+		cancels = append(cancels, cancel)
+		delete(i.cancels, requestID)
+	}
 	i.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (i *inflightControlRequests) reset() {
+	i.cancelAll()
 }
 
 type registry[T any] struct {

@@ -29,3 +29,51 @@ func TestHandleMessageReturnsJSONRPCErrorForNilToolHandler(t *testing.T) {
 		t.Fatalf("error message = %#v, want nil handler message", payload["message"])
 	}
 }
+
+func TestJSONSchemaForHandlesRecursiveStructsWithoutStackOverflow(t *testing.T) {
+	type Node struct {
+		Name     string  `json:"name"`
+		Next     *Node   `json:"next,omitempty"`
+		Children []*Node `json:"children,omitempty"`
+	}
+	schema, err := JSONSchemaFor[Node]()
+	if err != nil {
+		t.Fatalf("JSONSchemaFor[Node]() error = %v", err)
+	}
+	props := schema["properties"].(map[string]any)
+	nextSchema := props["next"].(map[string]any)
+	if nextSchema["type"] != "object" {
+		t.Fatalf("recursive field schema = %#v, want object", nextSchema)
+	}
+	childrenSchema := props["children"].(map[string]any)
+	if childrenSchema["type"] != "array" {
+		t.Fatalf("recursive slice schema = %#v, want array", childrenSchema)
+	}
+}
+
+func TestHandleMessageNormalizesNilContentToEmptySlice(t *testing.T) {
+	server := NewSimpleServer("test", "", []Tool{{
+		Name: "empty",
+		Handler: func(context.Context, map[string]any) (ToolResult, error) {
+			return ToolResult{StructuredContent: map[string]any{"ok": true}}, nil
+		},
+	}})
+
+	response, err := server.HandleMessage(context.Background(), map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "empty",
+			"arguments": map[string]any{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("HandleMessage() error = %v", err)
+	}
+	result := response["result"].(map[string]any)
+	content, ok := result["content"].([]map[string]any)
+	if !ok || content == nil || len(content) != 0 {
+		t.Fatalf("content = %#v, want non-nil empty []map[string]any", result["content"])
+	}
+}

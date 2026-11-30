@@ -46,15 +46,15 @@ func Query(ctx context.Context, request QueryRequest) (*Stream, error) {
 		return stream, nil
 	}
 	if err := session.core.Query(ctx, request.Prompt); err != nil {
-		_ = session.core.Disconnect(ctx)
-		return nil, abortError(err)
+		closeErr := session.core.Disconnect(context.WithoutCancel(ctx))
+		return nil, abortError(joinErrors(err, closeErr))
 	}
 	go stream.closeInputAfterResult()
 	return stream, nil
 }
 
 // Prompt 执行一次性查询并返回最终 result。
-func Prompt(ctx context.Context, request PromptRequest) (protocol.ResultMessage, error) {
+func Prompt(ctx context.Context, request PromptRequest) (result protocol.ResultMessage, err error) {
 	stream, err := Query(ctx, QueryRequest{
 		Prompt:   request.Prompt,
 		Messages: request.Messages,
@@ -63,7 +63,12 @@ func Prompt(ctx context.Context, request PromptRequest) (protocol.ResultMessage,
 	if err != nil {
 		return protocol.ResultMessage{}, err
 	}
-	defer stream.Close(ctx)
+	defer func() {
+		// 即便调用方 ctx 已取消或超时，仍须等待子进程清理完成，避免返回后泄漏孤儿进程。
+		if closeErr := stream.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			err = joinErrors(err, closeErr)
+		}
+	}()
 	return stream.Result(ctx)
 }
 
