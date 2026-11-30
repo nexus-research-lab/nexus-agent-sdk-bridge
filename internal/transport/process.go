@@ -154,9 +154,7 @@ type ProcessManager struct {
 	cmd                 *exec.Cmd
 	stdin               io.WriteCloser
 	stdout              io.ReadCloser
-	stdoutWriter        *os.File
 	stderr              io.ReadCloser
-	stderrWriter        *os.File
 	reader              *bufio.Reader
 	writeMu             sync.Mutex
 	closeOnce           sync.Once
@@ -402,11 +400,9 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 	m.cmd = cmd
 	m.stdin = stdin
 	m.stdout = stdoutReader
-	m.stdoutWriter = stdoutWriter
 	m.reader = bufio.NewReaderSize(stdoutReader, defaultReadBufferSize)
 	m.maxBufferSize = maxBuffer
 	m.stderr = stderrReader
-	m.stderrWriter = stderrWriter
 	m.stateMu.Unlock()
 
 	m.stderrWG.Add(1)
@@ -719,10 +715,6 @@ func setUnsignedStructField(value reflect.Value, name string, number uint64) boo
 	default:
 		return false
 	}
-}
-
-func resolveCommandPath(commandPath string) (string, error) {
-	return resolveCommandPathWith(commandPath, defaultProcessCommandResolver())
 }
 
 func resolveProcessCommand(commandPath string) (processCommand, error) {

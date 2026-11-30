@@ -167,26 +167,18 @@ func sandboxContractFingerprintPayload(settings *SandboxSettings) map[string]any
 	if settings == nil {
 		return nil
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"resources":                     settings.Resources,
 		"require_claude_restricted":     settings.RequireClaudeRestricted,
 		"require_claude_native_sandbox": settings.RequireClaudeNativeSandbox,
-		"require_sandbox":               settings.RequireSandbox,
-		"require_file_tools":            settings.RequireFileTools,
-		"require_search_tools":          settings.RequireSearchTools,
-		"require_media_files":           settings.RequireMediaFiles,
-		"require_media_network":         settings.RequireMediaNetwork,
-		"require_mcp_network":           settings.RequireMCPNetwork,
-		"require_mcp_helpers":           settings.RequireMCPHelpers,
-		"require_mcp_stdio":             settings.RequireMCPStdio,
-		"require_notebook_files":        settings.RequireNotebookFiles,
-		"require_skill_files":           settings.RequireSkillFiles,
-		"require_context_files":         settings.RequireContextFiles,
-		"require_project_files":         settings.RequireProjectFiles,
-		"require_managed_policy":        settings.RequireManagedPolicy,
-		"require_settings_files":        settings.RequireSettingsFiles,
-		"require_settings_writes":       settings.RequireSettingsWrites,
 	}
+	for _, spec := range nxsSandboxCapabilitySpecs {
+		if spec.fingerprintKey == "" {
+			continue
+		}
+		payload[spec.fingerprintKey] = spec.enabled(settings)
+	}
+	return payload
 }
 
 func runtimeLaunchFingerprintPayload(o resolvedOptions) map[string]any {

@@ -295,12 +295,6 @@ func (p *pendingControlRequests) rejectAll(err error) {
 	}
 }
 
-func (p *pendingControlRequests) reset() {
-	p.mu.Lock()
-	p.waiters = map[string]chan controlWaitResult{}
-	p.mu.Unlock()
-}
-
 type inflightControlRequests struct {
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc

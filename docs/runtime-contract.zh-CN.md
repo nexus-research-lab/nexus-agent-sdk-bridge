@@ -261,3 +261,23 @@ SDK 托管 MCP 调用上下文：nxs 和使用同一线格式的 runtime 所发 
 `RequireMCPHelpers` / `sandbox_mcp_helpers_v1` 独立要求 macOS 认证 helper 的受限命令执行，依赖必需沙箱与显式 MCP 配置。逐请求刷新认证，复用命令资源策略和任务环境过滤，不借用 MCP 端点授权；限时限量、权限变化取消、关闭等待清理，失败不回退静态或过期凭据。stdio 和脱离 session 后代监督仍是独立合同。
 
 `RequireMCPStdio` / `sandbox_mcp_stdio_v1` 独立确认 macOS 显式 stdio MCP 的受限命令执行，依赖必需沙箱与 strict MCP 配置。取消会撤销整个服务及其在途请求，同名替换等待旧进程清理，会话关闭等待全部自有进程；不重放请求。先过滤继承的模型 Provider 凭据，再添加显式服务凭据；服务环境不能改写保留的 runtime、home 和临时根输入。网络沿用命令策略，不借用端点或工具批准。JSONL 消息限制为 10 MiB，在途请求最多 64 个，stderr 持续丢弃而不暴露凭据。当前覆盖普通进程组，独立脱离的后代及宿主崩溃恢复仍须单独验收。
+
+## Notebook 文件隔离
+
+`SandboxSettings.RequireNotebookFiles=true` 依赖 `RequireSandbox` 和 `RequireFileTools`。Bridge 只在 initialize 发送 `required_sandbox_notebook_files`，并在每次任务写入前要求 nxs 独立确认 `sandbox_notebook_files_v1`。矛盾配置在启动 transport 前拒绝；缺少确认时先断开、不发送任务。普通 settings 与 Extra 不能注入该要求，要求变化必须替换进程；Claude Code 不能声明此 nxs 能力。
+
+## nxs 自动权限审核
+
+产品预设 `permission_mode=auto` 组合基础权限检查与独立模型审核，不等同于 `acceptEdits` 或完全访问。静态 deny 优先；显式 ask、用户提问、配置授权与尚未支持审核的工具保留人工处理。`initialize.protocol_capabilities` 必须协商 `auto_review_v1`，旧 nxs 或未声明能力的运行时明确报错，不静默降级。审核完成发出 `system/permission_review`；需要人工时同一结构进入 `can_use_tool.review`，`requires_human` 不得代替真人确认。
+
+## Claude 原生自动权限审核
+
+Claude 的 `permission_mode=auto` 直接交给 Claude Code，自行使用其分类器、缓存与拒绝策略，不要求 `auto_review_v1` 也不执行第二层 nxs 审核。`CapabilityAutoReview` 表示已适配原生控制接口，不保证账号、模型或组织策略允许启用；启动和动态切换均要求 `set_permission_mode` 明确回复 `mode=auto`。
+
+## macOS 显式宿主进程监督
+
+`supervision.Start` 与 `client.Options.ProcessSupervision` 为可信宿主提供显式 macOS 生命周期监督，独立于默认 transport。宿主为正式会话、版本探测和 Claude 准入探测分别提供独立 `Config` 与持久 `Host`，严格按 Reserve（持久意图）、Publish（受保护 job）、launchd 启动、内核 peer/job 身份核验、kqueue 根观察、Register（持久集合）、ClaimRelease（一次性放行）顺序推进，失败不回退普通执行。
+
+控制 socket 在专用原生线程上通过父目录句柄与相对文件名绑定和连接，即使宿主私有目录绝对路径超过 Unix socket 地址长度限制也无需短路径别名或共享临时目录，且不修改进程工作目录；缺少线程局部 cwd 支持时失败关闭。
+
+`supervision.Recover` 只消费可信持久原登记，先校验观察者与原始意图再撤销 job 并回收原集合，不启动 helper 也不重放任务；boot 变化时不触碰新 boot 的同名 job。宿主继续负责排他生命周期锁、受保护路径、数据库事务与产品打包。

@@ -77,6 +77,9 @@ func TestSandboxStatusCommandAndCancellation(t *testing.T) {
 			if scenario == "cancel" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("cancellation lost: %v", err)
 			}
+			if scenario == "oversized" && !strings.Contains(err.Error(), "exceeds output limit") {
+				t.Fatalf("oversized error = %v, want output limit error", err)
+			}
 			if !NewRuntimeInspector().Status().Available {
 				t.Fatal("diagnostic changed runtime availability")
 			}

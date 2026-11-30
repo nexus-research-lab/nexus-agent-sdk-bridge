@@ -91,7 +91,7 @@ func schemaForType(valueType reflect.Type, visiting map[reflect.Type]bool) (map[
 		}
 		return schema, nil
 	default:
-		return nil, fmt.Errorf("client: unsupported schema type %s", valueType.Kind())
+		return nil, fmt.Errorf("mcpserver: unsupported schema type %s", valueType.Kind())
 	}
 }
 

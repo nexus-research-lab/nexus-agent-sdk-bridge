@@ -348,7 +348,6 @@ func parseSessionFile(path string) (sessionRecord, error) {
 		},
 	}
 	var aiTitle string
-	messageCount := 0
 
 	if err := readSessionJSONL(path, func(payload map[string]any) error {
 		sessionID := firstString(payload["sessionId"])
@@ -378,9 +377,8 @@ func parseSessionFile(path string) (sessionRecord, error) {
 			} else if tag := jsonvalue.TrimmedStringValue(payload["tag"]); tag != "" {
 				record.info.Tag = &tag
 			}
-		case "user", "assistant":
-			messageCount++
-			if record.info.FirstPrompt == nil && jsonvalue.TrimmedStringValue(payload["type"]) == "user" {
+		case "user":
+			if record.info.FirstPrompt == nil {
 				if prompt := firstPromptText(payload["message"]); prompt != "" {
 					record.info.FirstPrompt = &prompt
 				}
@@ -401,7 +399,6 @@ func parseSessionFile(path string) (sessionRecord, error) {
 	default:
 		record.info.Summary = record.info.SessionID
 	}
-	_ = messageCount
 	return record, nil
 }
 

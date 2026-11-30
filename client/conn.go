@@ -538,10 +538,6 @@ func (c *sessionCore) finishInputStreamFor(streams *sessionStreams, activeTransp
 	})
 }
 
-func (c *sessionCore) sendContent(ctx context.Context, content any, parentToolUseID *string, sessionID string) error {
-	return c.sendContentWithOptions(ctx, content, parentToolUseID, sessionID, protocol.OutboundMessageOptions{})
-}
-
 func (c *sessionCore) sendContentWithOptions(ctx context.Context, content any, parentToolUseID *string, sessionID string, options protocol.OutboundMessageOptions) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

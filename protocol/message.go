@@ -1427,7 +1427,7 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 	}
 
 	message := ReceivedMessage{
-		Type:            normalizeMessageType(messageType),
+		Type:            messageType,
 		Subtype:         jsonvalue.StringValue(payload["subtype"]),
 		SessionID:       jsonvalue.StringValue(payload["session_id"]),
 		UUID:            jsonvalue.StringValue(payload["uuid"]),
@@ -1521,29 +1521,6 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 	message.RuntimeLifecycle = DeriveRuntimeLifecycleEvents(message)
 
 	return message, nil
-}
-
-func normalizeMessageType(messageType MessageType) MessageType {
-	switch messageType {
-	case MessageTypeSystem,
-		MessageTypeUser,
-		MessageTypeAssistant,
-		MessageTypeAttachment,
-		MessageTypeResult,
-		MessageTypeStreamEvent,
-		MessageTypeStreamRequestStart,
-		MessageTypeToolProgress,
-		MessageTypeToolUseSummary,
-		MessageTypeRateLimitEvent,
-		MessageTypeTaskStarted,
-		MessageTypeTaskProgress,
-		MessageTypeTaskNotification,
-		MessageTypePromptSuggestion,
-		MessageTypeAuthStatus:
-		return messageType
-	default:
-		return messageType
-	}
 }
 
 func decodeAttachmentMessage(payload map[string]any) *AttachmentMessage {

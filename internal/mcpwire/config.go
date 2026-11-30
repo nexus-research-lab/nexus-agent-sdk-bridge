@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 )
 
@@ -63,9 +62,7 @@ func SerializeServers(servers map[string]mcp.ServerConfig) (map[string]any, map[
 		if err != nil {
 			return nil, nil, err
 		}
-		if jsonvalue.TrimmedStringValue(payload["scope"]) == "" {
-			payload["scope"] = "dynamic"
-		}
+		payload["scope"] = "dynamic"
 		serialized[name] = payload
 		if server != nil {
 			sdkServers[name] = server

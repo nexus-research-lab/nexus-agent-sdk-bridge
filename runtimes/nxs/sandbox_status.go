@@ -48,10 +48,10 @@ func (i *RuntimeInspector) SandboxStatus(ctx context.Context) (*SandboxBackendSt
 		if bounded.Err() != nil {
 			return nil, bounded.Err()
 		}
+		if output.exceeded {
+			return nil, errors.New("nxs sandbox diagnosis exceeds output limit")
+		}
 		return nil, errors.New("nxs sandbox diagnosis unavailable")
-	}
-	if output.exceeded {
-		return nil, errors.New("nxs sandbox diagnosis exceeds output limit")
 	}
 	return decodeSandboxStatus(output.buffer.Bytes())
 }

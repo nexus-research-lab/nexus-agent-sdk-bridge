@@ -483,7 +483,6 @@ type resolvedOptions struct {
 	ResumeSessionAt                 string
 	SessionTitle                    string
 	Agent                           string
-	Agents                          map[string]agent.Definition
 	Model                           string
 	FallbackModel                   string
 	Betas                           []string
@@ -495,9 +494,7 @@ type resolvedOptions struct {
 	SettingsObject                  map[string]any
 	Sandbox                         *SandboxSettings
 	SettingSources                  []string
-	ToolConfig                      *ToolConfig
 	OutputFormat                    *resolvedOutputFormat
-	AgentProgressSummaries          *bool
 	ExcludeDynamicSections          *bool
 	AdditionalDirectories           []string
 	MCPConfig                       string
@@ -514,15 +511,10 @@ type resolvedOptions struct {
 	IncludeHookEvents               bool
 	IncludePartialMessages          bool
 	ForkSession                     bool
-	PermissionHandler               permission.Handler
-	ElicitationHandler              ElicitationHandler
-	UserDialogHandler               UserDialogHandler
 	OAuthTokenHandler               OAuthTokenHandler
-	Hooks                           map[hook.Event][]hook.Matcher
 	Stderr                          func(string)
 	Diagnostics                     DiagnosticHandler
 	ProcessSignalHandler            ProcessSignalHandler
-	InitializeTimeout               time.Duration
 	Debug                           bool
 	DebugFile                       string
 }
@@ -641,11 +633,6 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		}
 	}
 
-	skills, err := o.Skills.normalized()
-	if err != nil {
-		return resolvedOptions{}, err
-	}
-
 	appendSystemPrompt := combinedSystemAppendPrompt(o.System)
 	if _, materialized := o.ExtraArgs["append-system-prompt-file"]; materialized {
 		appendSystemPrompt = ""
@@ -667,7 +654,7 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		ToolsPreset:                     toolsPreset,
 		AllowedTools:                    append([]string(nil), o.Tools.Allow...),
 		DisallowedTools:                 append([]string(nil), o.Tools.Deny...),
-		Skills:                          skills,
+		Skills:                          o.Skills,
 		PermissionMode:                  o.Runtime.PermissionMode,
 		AllowDangerouslySkipPermissions: o.Runtime.AllowDangerouslySkipPermissions,
 		PermissionPromptToolName:        o.Runtime.PermissionPromptToolName,
@@ -677,7 +664,6 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		ResumeSessionAt:                 o.Session.ResumeAt,
 		SessionTitle:                    o.Session.Title,
 		Agent:                           o.Agent,
-		Agents:                          cloneAgentDefinitions(o.Agents),
 		Model:                           o.Model,
 		FallbackModel:                   o.FallbackModel,
 		Betas:                           append([]string(nil), o.Betas...),
@@ -689,9 +675,7 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		SettingsObject:                  jsonvalue.CloneMapPreserveTypedSlices(o.SettingsObject),
 		Sandbox:                         cloneSandboxSettings(o.Sandbox),
 		SettingSources:                  append([]string(nil), o.SettingSources...),
-		ToolConfig:                      cloneToolConfig(o.ToolConfig),
 		OutputFormat:                    outputFormat,
-		AgentProgressSummaries:          cloneBoolPointer(o.System.AgentProgressSummaries),
 		ExcludeDynamicSections:          cloneBoolPointer(o.System.ExcludeDynamicSections),
 		AdditionalDirectories:           append([]string(nil), o.AdditionalDirectories...),
 		MCPConfig:                       o.MCP.Config,
@@ -708,16 +692,11 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		IncludeHookEvents:               o.Hooks.IncludeEvents,
 		IncludePartialMessages:          o.IncludePartialMessages,
 		ForkSession:                     o.Session.Fork,
-		PermissionHandler:               o.Callbacks.PermissionHandler,
-		ElicitationHandler:              o.Callbacks.ElicitationHandler,
-		UserDialogHandler:               o.Callbacks.UserDialogHandler,
 		OAuthTokenHandler:               o.Callbacks.OAuthTokenHandler,
-		Hooks:                           cloneHooks(o.Hooks.Matchers),
 		Stderr:                          o.Callbacks.Stderr,
 		Diagnostics:                     o.Callbacks.Diagnostics,
 		ProcessSignalHandler:            o.Callbacks.ProcessSignalHandler,
 		ProcessSupervision:              o.ProcessSupervision,
-		InitializeTimeout:               o.Runtime.InitializeTimeout,
 		Debug:                           o.Runtime.Debug,
 		DebugFile:                       o.Runtime.DebugFile,
 	}, nil
