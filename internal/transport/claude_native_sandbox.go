@@ -108,13 +108,19 @@ func verifyClaudeNativeSandboxCommand(parent context.Context, command processCom
 func processArgumentValue(arguments []string, name string) (string, int) {
 	count := 0
 	value := ""
+	prefix := name + "="
 	for index := 0; index < len(arguments); index++ {
-		if arguments[index] != name {
+		if arguments[index] == name {
+			count++
+			if index+1 < len(arguments) {
+				value = arguments[index+1]
+				index++
+			}
 			continue
 		}
-		count++
-		if index+1 < len(arguments) {
-			value = arguments[index+1]
+		if strings.HasPrefix(arguments[index], prefix) {
+			count++
+			value = strings.TrimPrefix(arguments[index], prefix)
 		}
 	}
 	return value, count

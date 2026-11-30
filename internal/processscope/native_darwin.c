@@ -24,6 +24,8 @@ int nx_scope_available(void) {
         dlsym(RTLD_DEFAULT,"proc_signal_with_audittoken") ? 0 : ENOSYS;
 }
 
+enum { nx_proc_zombie = 5 };
+
 static int nx_read_audit(int pid, audit_token_t *token) {
     mach_port_t port=MACH_PORT_NULL;
     kern_return_t result=task_name_for_pid(mach_task_self(),pid,&port);
@@ -33,8 +35,17 @@ static int nx_read_audit(int pid, audit_token_t *token) {
         if (count!=TASK_AUDIT_TOKEN_COUNT) result=KERN_FAILURE;
     }
     if (port!=MACH_PORT_NULL) mach_port_deallocate(mach_task_self(),port);
-    // Mach 查询失败不能冒充 ESRCH；可能是权限拒绝或观察缺口。
-    return result==KERN_SUCCESS ? 0 : EACCES;
+    if (result==KERN_SUCCESS) return 0;
+    // 进程退出或僵尸态时 Mach task 会失效，不能误判为 EACCES 导致 Reap 失败；
+    // 仍以 BSD 进程表核对：仅在进程已消失或处于 SZOMB/task 已终止时返回 ESRCH/EAGAIN。
+    struct proc_bsdshortinfo bsd={0};
+    errno=0;
+    int info_size=proc_pidinfo(pid,PROC_PIDT_SHORTBSDINFO,0,&bsd,sizeof(bsd));
+    if (info_size<=0 && errno==ESRCH) return ESRCH;
+    if (info_size==(int)sizeof(bsd) && bsd.pbsi_status==nx_proc_zombie) return EAGAIN;
+    if (result==KERN_TERMINATED || result==MACH_SEND_INVALID_DEST) return EAGAIN;
+    // 其他 Mach 查询失败不能冒充 ESRCH；可能是权限拒绝或观察缺口。
+    return EACCES;
 }
 
 static int nx_read_coalition(int pid, uint64_t *out) {
@@ -71,13 +82,27 @@ int nx_scope_members(uint64_t coalition, struct nx_scope_process **out, int *cou
     if (observed<=0)return errno ? errno : EIO;
     if (observed>1048448)return EOVERFLOW;
     int capacity=observed+128;
-    int *pids=calloc((size_t)capacity,sizeof(int));
-    struct nx_scope_process *members=calloc((size_t)capacity,sizeof(*members));
-    if (!pids || !members){free(pids);free(members);return ENOMEM;}
-    int length=proc_listallpids(pids,capacity*(int)sizeof(int));
-    int err=0;
-    if(length<=0){err=errno ? errno : EIO;goto done;}
-    if(length>=capacity){err=ENOBUFS;goto done;}
+    int *pids=NULL;
+    struct nx_scope_process *members=NULL;
+    int length=0;
+    int err=ENOBUFS;
+    // 系统并发创建进程时 proc_listallpids 可能填满快照缓冲，有限次扩容重试避免误报 ENOBUFS。
+    for (int attempt=0; attempt<4; attempt++) {
+        free(pids);
+        free(members);
+        pids=calloc((size_t)capacity,sizeof(int));
+        members=calloc((size_t)capacity,sizeof(*members));
+        if (!pids || !members){free(pids);free(members);return ENOMEM;}
+        length=proc_listallpids(pids,capacity*(int)sizeof(int));
+        if (length<=0){err=errno ? errno : EIO;goto done;}
+        if (length<capacity){err=0;break;}
+        if (capacity>=1048576){err=EOVERFLOW;goto done;}
+        int next_cap=capacity*2;
+        if (next_cap>1048576 || next_cap<=capacity) next_cap=1048576;
+        capacity=next_cap;
+        err=ENOBUFS;
+    }
+    if (err) goto done;
     for(int i=0;i<length;i++) {
         uint64_t first=0;
         if(pids[i]<=1 || nx_read_coalition(pids[i],&first)!=0 || first!=coalition)continue;

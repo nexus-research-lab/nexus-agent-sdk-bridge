@@ -17,7 +17,12 @@ import (
 	"github.com/coder/websocket"
 )
 
-const defaultDirectConnectDialTimeout = 15 * time.Second
+const (
+	defaultDirectConnectDialTimeout  = 15 * time.Second
+	defaultDirectConnectCloseTimeout = 5 * time.Second
+	defaultDirectConnectWriteTimeout = 30 * time.Second
+	directConnectErrorBodyLimit      = 64 * 1024
+)
 
 // DirectConnectEndpoint 表示解析后的 direct-connect 终点。
 type DirectConnectEndpoint struct {
@@ -36,6 +41,7 @@ type DirectConnectConfig struct {
 	DeleteSessionOnClose            bool
 	HTTPClient                      *http.Client
 	DialTimeout                     time.Duration
+	MaxBufferSize                   int
 }
 
 // DirectConnectError 表示 direct-connect 传输错误。
@@ -83,6 +89,7 @@ type DirectConnectManager struct {
 
 	readQueue      chan map[string]any
 	closeOnce      sync.Once
+	closeErr       error
 	closeQueueOnce sync.Once
 	doneOnce       sync.Once
 	done           chan struct{}
@@ -95,6 +102,13 @@ func NewDirectConnectManager(config DirectConnectConfig) *DirectConnectManager {
 		readQueue: make(chan map[string]any, 64),
 		done:      make(chan struct{}),
 	}
+}
+
+func (m *DirectConnectManager) maxBufferSize() int {
+	if m.config.MaxBufferSize > 0 {
+		return m.config.MaxBufferSize
+	}
+	return defaultMaxBufferSize
 }
 
 // ParseDirectConnectURL 解析官方 TS SDK 使用的 direct-connect 地址格式。
@@ -158,6 +172,10 @@ func (m *DirectConnectManager) Start(ctx context.Context) error {
 	var startErr error
 
 	m.stateMu.Lock()
+	if m.closing {
+		m.stateMu.Unlock()
+		return errors.New("direct-connect: manager closed")
+	}
 	if m.started {
 		m.stateMu.Unlock()
 		return nil
@@ -178,12 +196,15 @@ func (m *DirectConnectManager) Start(ctx context.Context) error {
 		return startErr
 	}
 
-	m.client = m.config.HTTPClient
-	if m.client == nil {
-		m.client = http.DefaultClient
+	httpClient := m.config.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
 	}
+	m.stateMu.Lock()
+	m.client = httpClient
+	m.stateMu.Unlock()
 
-	session, err := m.createSession(ctx)
+	session, err := m.createSession(ctx, httpClient)
 	if err != nil {
 		startErr = err
 		return startErr
@@ -192,6 +213,14 @@ func (m *DirectConnectManager) Start(ctx context.Context) error {
 	m.stateMu.Lock()
 	m.sessionID = session.SessionID
 	m.workDir = session.WorkDir
+	if m.closing {
+		m.stateMu.Unlock()
+		if m.config.DeleteSessionOnClose {
+			_ = m.deleteSessionWithTimeout()
+		}
+		startErr = errors.New("direct-connect: manager closed during start")
+		return startErr
+	}
 	m.stateMu.Unlock()
 
 	dialTimeout := m.config.DialTimeout
@@ -212,17 +241,29 @@ func (m *DirectConnectManager) Start(ctx context.Context) error {
 	})
 	if err != nil {
 		if m.config.DeleteSessionOnClose {
-			_ = m.deleteSession(context.Background())
+			_ = m.deleteSessionWithTimeout()
 		}
 		startErr = &DirectConnectError{
 			message: fmt.Sprintf("failed to connect websocket: %v", err),
 		}
 		return startErr
 	}
+	// coder/websocket 默认只允许 32 KiB 帧；对齐 ProcessManager 的缓冲区上限（默认 1 MiB）。
+	conn.SetReadLimit(int64(m.maxBufferSize()))
 
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 
 	m.stateMu.Lock()
+	if m.closing {
+		m.stateMu.Unlock()
+		lifecycleCancel()
+		_ = conn.Close(websocket.StatusNormalClosure, "Normal closure")
+		if m.config.DeleteSessionOnClose {
+			_ = m.deleteSessionWithTimeout()
+		}
+		startErr = errors.New("direct-connect: manager closed during start")
+		return startErr
+	}
 	m.conn = conn
 	m.lifecycleCtx = lifecycleCtx
 	m.lifecycleCancel = lifecycleCancel
@@ -247,8 +288,8 @@ func (m *DirectConnectManager) ReadJSON() (map[string]any, error) {
 
 // WriteJSON 写入一条 JSON 消息。
 func (m *DirectConnectManager) WriteJSON(payload any) error {
-	conn := m.currentConn()
-	if conn == nil {
+	conn, lifecycleCtx, cancel := m.currentSocketState()
+	if conn == nil || lifecycleCtx == nil {
 		return errors.New("direct-connect: websocket unavailable")
 	}
 
@@ -257,11 +298,15 @@ func (m *DirectConnectManager) WriteJSON(payload any) error {
 		return fmt.Errorf("direct-connect: marshal payload failed: %w", err)
 	}
 
-	writeContext := m.currentContext()
+	writeContext, writeCancel := context.WithTimeout(lifecycleCtx, defaultDirectConnectWriteTimeout)
+	defer writeCancel()
 
 	if err := conn.Write(writeContext, websocket.MessageText, append(data, '\n')); err != nil {
 		normalized := m.normalizeSocketError(err)
 		m.finish(normalized)
+		if cancel != nil {
+			cancel()
+		}
 		return fmt.Errorf("direct-connect: write payload failed: %w", normalized)
 	}
 	return nil
@@ -279,15 +324,20 @@ func (m *DirectConnectManager) Interrupt() error {
 
 // Wait 等待传输结束。
 func (m *DirectConnectManager) Wait() error {
+	m.stateMu.RLock()
+	active := m.started || m.closing
+	m.stateMu.RUnlock()
+	if !active {
+		return nil
+	}
 	<-m.done
 	return normalizeDirectConnectWaitError(m.getWaitError())
 }
 
 // Close 主动关闭 direct-connect 连接。
 func (m *DirectConnectManager) Close() error {
-	var closeErr error
-
 	m.closeOnce.Do(func() {
+		var closeErr error
 		m.stateMu.Lock()
 		m.closing = true
 		conn := m.conn
@@ -301,18 +351,19 @@ func (m *DirectConnectManager) Close() error {
 			closeErr = normalizeDirectConnectCloseError(conn.Close(websocket.StatusNormalClosure, "Normal closure"))
 		}
 		if m.config.DeleteSessionOnClose {
-			closeErr = errors.Join(closeErr, m.deleteSession(context.Background()))
+			closeErr = errors.Join(closeErr, m.deleteSessionWithTimeout())
 		}
 
 		if conn == nil {
 			m.finishAndCloseQueue(io.EOF)
 		}
+		m.closeErr = normalizeDirectConnectWaitError(closeErr)
 	})
 
-	return normalizeDirectConnectWaitError(closeErr)
+	return m.closeErr
 }
 
-func (m *DirectConnectManager) createSession(ctx context.Context) (directConnectSessionResponse, error) {
+func (m *DirectConnectManager) createSession(ctx context.Context, httpClient *http.Client) (directConnectSessionResponse, error) {
 	payload := map[string]any{}
 	if m.config.CWD != "" {
 		payload["cwd"] = m.config.CWD
@@ -346,7 +397,7 @@ func (m *DirectConnectManager) createSession(ctx context.Context) (directConnect
 		request.Header.Set("Authorization", "Bearer "+m.config.AuthToken)
 	}
 
-	response, err := m.client.Do(request)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		return directConnectSessionResponse{}, &DirectConnectError{
 			message: fmt.Sprintf("failed to connect to server at %s: %v", m.config.ServerURL, err),
@@ -355,7 +406,7 @@ func (m *DirectConnectManager) createSession(ctx context.Context) (directConnect
 	defer response.Body.Close()
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(response.Body)
+		body, _ := io.ReadAll(io.LimitReader(response.Body, directConnectErrorBodyLimit))
 		message := strings.TrimSpace(string(body))
 		if message == "" {
 			message = response.Status
@@ -366,7 +417,7 @@ func (m *DirectConnectManager) createSession(ctx context.Context) (directConnect
 	}
 
 	var result directConnectSessionResponse
-	decoder := json.NewDecoder(response.Body)
+	decoder := json.NewDecoder(io.LimitReader(response.Body, directConnectErrorBodyLimit))
 	if err := decoder.Decode(&result); err != nil {
 		return directConnectSessionResponse{}, &DirectConnectError{
 			message: fmt.Sprintf("invalid session response: %v", err),
@@ -380,6 +431,12 @@ func (m *DirectConnectManager) createSession(ctx context.Context) (directConnect
 	return result, nil
 }
 
+func (m *DirectConnectManager) deleteSessionWithTimeout() error {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultDirectConnectCloseTimeout)
+	defer cancel()
+	return m.deleteSession(ctx)
+}
+
 func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 	m.stateMu.Lock()
 	if m.deleteCalled || m.sessionID == "" {
@@ -388,12 +445,16 @@ func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 	}
 	m.deleteCalled = true
 	sessionID := m.sessionID
+	httpClient := m.client
 	m.stateMu.Unlock()
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
 
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodDelete,
-		strings.TrimRight(m.config.ServerURL, "/")+"/sessions/"+sessionID,
+		strings.TrimRight(m.config.ServerURL, "/")+"/sessions/"+url.PathEscape(sessionID),
 		nil,
 	)
 	if err != nil {
@@ -403,7 +464,7 @@ func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 		request.Header.Set("Authorization", "Bearer "+m.config.AuthToken)
 	}
 
-	response, err := m.client.Do(request)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		return fmt.Errorf("direct-connect: delete session failed: %w", err)
 	}
@@ -417,6 +478,31 @@ func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 
 func (m *DirectConnectManager) readLoop() {
 	contextValue := m.currentContext()
+	maxBuffer := m.maxBufferSize()
+
+	emitLine := func(line []byte) bool {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			return true
+		}
+		if line[0] != '{' {
+			return true
+		}
+		payload, decodeErr := decodeJSONLine(line)
+		if decodeErr != nil {
+			m.finishAndCloseQueue(&DirectConnectError{
+				message: fmt.Sprintf("decode websocket JSON message failed: %v", decodeErr),
+			})
+			return false
+		}
+		select {
+		case m.readQueue <- payload:
+			return true
+		case <-contextValue.Done():
+			m.finishAndCloseQueue(io.EOF)
+			return false
+		}
+	}
 
 	var partial []byte
 	for {
@@ -428,10 +514,22 @@ func (m *DirectConnectManager) readLoop() {
 
 		_, data, err := conn.Read(contextValue)
 		if err != nil {
-			m.finishAndCloseQueue(m.normalizeSocketError(err))
+			normalized := m.normalizeSocketError(err)
+			if errors.Is(normalized, io.EOF) && len(bytes.TrimSpace(partial)) > 0 {
+				if !emitLine(partial) {
+					return
+				}
+			}
+			m.finishAndCloseQueue(normalized)
 			return
 		}
 
+		if len(partial)+len(data) > maxBuffer {
+			m.finishAndCloseQueue(&DirectConnectError{
+				message: fmt.Sprintf("JSON message exceeded maximum buffer size of %d bytes", maxBuffer),
+			})
+			return
+		}
 		combined := make([]byte, 0, len(partial)+len(data))
 		combined = append(combined, partial...)
 		combined = append(combined, data...)
@@ -444,24 +542,17 @@ func (m *DirectConnectManager) readLoop() {
 		}
 
 		for _, line := range lines {
-			line = bytes.TrimSpace(line)
-			if len(line) == 0 {
-				continue
-			}
-
-			payload, decodeErr := decodeJSONLine(line)
-			if decodeErr != nil {
-				continue
-			}
-
-			select {
-			case m.readQueue <- payload:
-			case <-contextValue.Done():
-				m.finishAndCloseQueue(io.EOF)
+			if !emitLine(line) {
 				return
 			}
 		}
 	}
+}
+
+func (m *DirectConnectManager) currentSocketState() (*websocket.Conn, context.Context, context.CancelFunc) {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.conn, m.lifecycleCtx, m.lifecycleCancel
 }
 
 func (m *DirectConnectManager) currentConn() *websocket.Conn {

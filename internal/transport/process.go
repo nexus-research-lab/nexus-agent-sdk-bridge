@@ -143,6 +143,8 @@ type ProcessConfig struct {
 
 // ProcessManager 管理 Claude CLI 子进程。
 type ProcessManager struct {
+	stateMu             sync.RWMutex
+	closing             bool
 	supervised          *supervision.Process
 	supervisedAttempted bool
 	supervisedStartErr  error
@@ -174,6 +176,46 @@ func NewProcessManager(config ProcessConfig) *ProcessManager {
 	}
 }
 
+func (m *ProcessManager) isClosing() bool {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.closing
+}
+
+func (m *ProcessManager) currentCmd() *exec.Cmd {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.cmd
+}
+
+func (m *ProcessManager) currentSupervised() (*supervision.Process, error) {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.supervised, m.supervisedStartErr
+}
+
+func (m *ProcessManager) currentStdin() io.WriteCloser {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.stdin
+}
+
+func (m *ProcessManager) currentReader() (*bufio.Reader, int) {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.reader, m.maxBufferSize
+}
+
+func (m *ProcessManager) closeStdoutPipe() {
+	m.stateMu.Lock()
+	stdout := m.stdout
+	m.stdout = nil
+	m.stateMu.Unlock()
+	if stdout != nil {
+		_ = stdout.Close()
+	}
+}
+
 // StderrTail 返回最近的 stderr 诊断尾部。
 func (m *ProcessManager) StderrTail() string {
 	if m == nil {
@@ -184,18 +226,33 @@ func (m *ProcessManager) StderrTail() string {
 
 // Start 启动子进程。
 func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
+	m.stateMu.Lock()
+	if m.closing {
+		m.stateMu.Unlock()
+		return errors.New("process: manager closed")
+	}
 	if m.supervisedAttempted {
-		return m.supervisedStartErr
+		err := m.supervisedStartErr
+		m.stateMu.Unlock()
+		return err
 	}
 	if m.config.Supervision != nil {
 		m.supervisedAttempted = true
-		defer func() { m.supervisedStartErr = startErr }()
+		m.stateMu.Unlock()
+		defer func() {
+			m.stateMu.Lock()
+			m.supervisedStartErr = startErr
+			m.stateMu.Unlock()
+		}()
 		if strings.TrimSpace(m.config.User) != "" || m.config.SignalProcess != nil {
 			return errors.New("process: supervision cannot combine with user or signal overrides")
 		}
-	}
-	if m.cmd != nil {
-		return nil
+	} else {
+		if m.cmd != nil {
+			m.stateMu.Unlock()
+			return nil
+		}
+		m.stateMu.Unlock()
 	}
 
 	command, err := resolveProcessCommand(m.config.CommandPath)
@@ -230,6 +287,9 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 	if err := m.checkCommandVersion(ctx, command); err != nil {
 		return err
 	}
+	if m.isClosing() {
+		return errors.New("process: manager closed")
+	}
 	if m.config.Supervision != nil {
 		return m.startSupervised(ctx, command)
 	}
@@ -249,12 +309,14 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 
 	stdoutReader, stdoutWriter, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return fmt.Errorf("process: create stdout pipe failed: %w", err)
 	}
 	cmd.Stdout = stdoutWriter
 
 	stderrReader, stderrWriter, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		_ = stdoutReader.Close()
 		_ = stdoutWriter.Close()
 		return fmt.Errorf("process: create stderr pipe failed: %w", err)
@@ -322,17 +384,28 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 		)
 	}
 
+	maxBuffer := m.config.MaxBufferSize
+	if maxBuffer <= 0 {
+		maxBuffer = defaultMaxBufferSize
+	}
+
+	m.stateMu.Lock()
+	if m.closing {
+		m.stateMu.Unlock()
+		_ = stdin.Close()
+		_ = stdoutReader.Close()
+		_ = stderrReader.Close()
+		return errors.Join(errors.New("process: manager closed during start"), m.abortStartedProcess(cmd, processSession))
+	}
 	m.cmd = cmd
 	m.stdin = stdin
 	m.stdout = stdoutReader
 	m.stdoutWriter = stdoutWriter
 	m.reader = bufio.NewReader(stdoutReader)
-	m.maxBufferSize = m.config.MaxBufferSize
-	if m.maxBufferSize <= 0 {
-		m.maxBufferSize = defaultMaxBufferSize
-	}
+	m.maxBufferSize = maxBuffer
 	m.stderr = stderrReader
 	m.stderrWriter = stderrWriter
+	m.stateMu.Unlock()
 
 	m.stderrWG.Add(1)
 	go m.readStderr(stderrReader)
@@ -400,13 +473,17 @@ func (m *ProcessManager) cleanupProcessSession(session processSession) error {
 
 // ReadJSON 读取下一条 JSON 消息。
 func (m *ProcessManager) ReadJSON() (map[string]any, error) {
-	if m.reader == nil {
+	reader, maxBufferSize := m.currentReader()
+	if reader == nil {
 		return nil, errors.New("process: manager not started")
 	}
 
 	for {
-		line, err := readJSONLine(m.reader, m.maxBufferSize)
+		line, err := readJSONLine(reader, maxBufferSize)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				m.closeStdoutPipe()
+			}
 			return nil, err
 		}
 		line = bytes.TrimSpace(line)
@@ -436,7 +513,8 @@ func (m *ProcessManager) WriteJSON(payload any) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
 
-	if m.stdin == nil {
+	stdin := m.currentStdin()
+	if stdin == nil {
 		return errors.New("process: stdin unavailable")
 	}
 	if processExited, processError := m.processExitSnapshot(); processExited {
@@ -451,25 +529,25 @@ func (m *ProcessManager) WriteJSON(payload any) error {
 		return fmt.Errorf("process: marshal payload failed: %w", err)
 	}
 
-	if _, err := m.stdin.Write(append(data, '\n')); err != nil {
+	if _, err := stdin.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("process: write payload failed: %w", err)
 	}
 	return nil
 }
 
-// EndInput 主动关闭 stdin。
+// EndInput 主动关闭 stdin；不等待写锁，避免 WriteJSON 卡在满管道时阻塞 Close 终止子进程。
 func (m *ProcessManager) EndInput() error {
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
+	m.stateMu.Lock()
+	stdin := m.stdin
+	m.stdin = nil
+	m.stateMu.Unlock()
 
-	if m.stdin == nil {
+	if stdin == nil {
 		return nil
 	}
-
-	if err := m.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+	if err := stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		return fmt.Errorf("process: close stdin failed: %w", err)
 	}
-	m.stdin = nil
 	return nil
 }
 
@@ -479,10 +557,11 @@ func (m *ProcessManager) Interrupt() error {
 	if m.config.Supervision != nil {
 		return ErrInterruptUnsupported
 	}
-	if m.cmd == nil || m.cmd.Process == nil {
+	cmd := m.currentCmd()
+	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	return m.signalProcess(m.cmd.Process, ProcessSignalInterrupt)
+	return m.signalProcess(cmd.Process, ProcessSignalInterrupt)
 }
 
 func processInterruptSignal(goos string) (os.Signal, error) {
@@ -529,16 +608,22 @@ func (m *ProcessManager) abortStartedProcess(cmd *exec.Cmd, session processSessi
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	if err := m.killStartedProcess(cmd.Process); err != nil {
+	killErr := m.killStartedProcess(cmd.Process)
+	if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) && !errors.Is(killErr, syscall.ESRCH) {
 		m.emitDiagnostic("process_kill_error", map[string]any{
 			"pid":   cmd.Process.Pid,
-			"error": err.Error(),
+			"error": killErr.Error(),
 		})
+		// 主进程 kill 失败时仍立即尝试清理已建立的后代边界，并保留 ProcessCleanupError。
+		cleanupErr := m.cleanupProcessSession(session)
 		go func() {
 			_ = cmd.Wait()
-			m.cleanupProcessSession(session)
+			_ = m.cleanupProcessSession(session)
 		}()
-		return fmt.Errorf("process: kill started command failed: %w", err)
+		return &ProcessCleanupError{
+			SessionID: session.id(),
+			Err:       errors.Join(fmt.Errorf("process: kill started command failed: %w", killErr), cleanupErr),
+		}
 	}
 	_ = cmd.Wait()
 	return m.cleanupProcessSession(session)
@@ -850,8 +935,9 @@ func (m *ProcessManager) checkCommandVersion(parent context.Context, command pro
 	output.limit = claudeRestrictedProbeLimit
 	probe.Stdout, probe.Stderr = &output, io.Discard
 	if err := runConfiguredProbe(ctx, probe, m.config, supervision.VersionProbe); err != nil {
-		// 传统版本检查仅为提示；监督路径不能吞掉 Host/回收失败再执行主任务。
-		if m.config.Supervision != nil {
+		// 传统版本检查的普通退出/超时仅为提示；但监督失败、后代清理失败与调用方主动取消不能被吞掉。
+		var cleanupErr *ProcessCleanupError
+		if m.config.Supervision != nil || errors.As(err, &cleanupErr) || parent.Err() != nil {
 			return err
 		}
 		return nil
@@ -933,15 +1019,17 @@ func semanticVersionParts(version string) [3]int {
 
 // Wait 等待进程结束。
 func (m *ProcessManager) Wait() error {
-	if m.cmd == nil && m.supervised == nil {
-		return m.supervisedStartErr
+	cmd := m.currentCmd()
+	supervised, supervisedStartErr := m.currentSupervised()
+	if cmd == nil && supervised == nil {
+		return supervisedStartErr
 	}
-	if m.supervisedStartErr != nil {
-		return m.supervisedStartErr
+	if supervisedStartErr != nil {
+		return supervisedStartErr
 	}
 
 	<-m.done
-	m.closeOutputPipes()
+	// 不在 Wait 中提前关闭 stdout，避免并发 ReadJSON 尚未排空缓冲区时被截断。
 	m.waitForStderrReader()
 	return m.processResult().diagnostic(m.stderrTail.String(), nil)
 }
@@ -951,44 +1039,56 @@ func (m *ProcessManager) Close() error {
 	var closeErr error
 	m.closeOnce.Do(func() {
 		defer func() { m.closeErr = closeErr }()
+		m.stateMu.Lock()
+		m.closing = true
+		cmd := m.cmd
+		supervised := m.supervised
+		supervisedStartErr := m.supervisedStartErr
+		m.stateMu.Unlock()
+
 		_ = m.EndInput()
-		if m.supervised != nil {
+		if supervised != nil {
 			closeErr = m.closeSupervised()
 			return
 		}
-		if m.supervisedStartErr != nil {
-			closeErr = m.supervisedStartErr
+		if supervisedStartErr != nil {
+			closeErr = supervisedStartErr
 			return
 		}
 
-		if m.cmd == nil || m.cmd.Process == nil {
+		if cmd == nil || cmd.Process == nil {
+			m.closeOutputPipes()
 			return
 		}
 
 		forcedExit := false
 		if !m.waitForDone(defaultCloseTimeout) {
 			m.emitDiagnostic("process_close_timeout_terminate", map[string]any{
-				"pid":        m.cmd.Process.Pid,
+				"pid":        cmd.Process.Pid,
 				"timeout_ms": defaultCloseTimeout.Milliseconds(),
 			})
 			forcedExit = true
-			if err := m.signalProcess(m.cmd.Process, ProcessSignalTerminate); err != nil {
+			if err := m.signalProcess(cmd.Process, ProcessSignalTerminate); err != nil {
 				m.emitDiagnostic("process_terminate_error", map[string]any{
-					"pid":   m.cmd.Process.Pid,
+					"pid":   cmd.Process.Pid,
 					"error": err.Error(),
 				})
 			}
 			if !m.waitForDone(defaultCloseTimeout) {
 				m.emitDiagnostic("process_terminate_timeout_kill", map[string]any{
-					"pid":        m.cmd.Process.Pid,
+					"pid":        cmd.Process.Pid,
 					"timeout_ms": defaultCloseTimeout.Milliseconds(),
 				})
-				if err := m.signalProcess(m.cmd.Process, ProcessSignalKill); err != nil {
+				if err := m.signalProcess(cmd.Process, ProcessSignalKill); err != nil &&
+					!errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
 					m.emitDiagnostic("process_kill_error", map[string]any{
-						"pid":   m.cmd.Process.Pid,
+						"pid":   cmd.Process.Pid,
 						"error": err.Error(),
 					})
-					closeErr = errors.Join(closeErr, fmt.Errorf("process: kill failed: %w", err))
+					closeErr = errors.Join(closeErr, &ProcessCleanupError{
+						SessionID: cmd.Process.Pid,
+						Err:       fmt.Errorf("process: kill failed: %w", err),
+					})
 				} else {
 					<-m.done
 				}
@@ -1008,13 +1108,18 @@ func (m *ProcessManager) Close() error {
 }
 
 func (m *ProcessManager) closeOutputPipes() {
-	if m.stdout != nil {
-		_ = m.stdout.Close()
-		m.stdout = nil
+	m.stateMu.Lock()
+	stdout := m.stdout
+	m.stdout = nil
+	stderr := m.stderr
+	m.stderr = nil
+	m.stateMu.Unlock()
+
+	if stdout != nil {
+		_ = stdout.Close()
 	}
-	if m.stderr != nil {
-		m.closeFileWithTimeout("stderr", m.stderr, defaultStderrDrainTimeout)
-		m.stderr = nil
+	if stderr != nil {
+		m.closeFileWithTimeout("stderr", stderr, defaultStderrDrainTimeout)
 	}
 }
 

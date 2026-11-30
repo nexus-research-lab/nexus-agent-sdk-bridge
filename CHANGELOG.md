@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file.
 
 - Add running input: with `client.CapabilityRunningInput` (`running_input_v1`) negotiated, `Session.SendRunningInput` sends a `user` message with an `input_id` to the running turn without starting a new one. The runtime adds it before the next model request and acknowledges it with the new `system/input_consumed` message (`SystemMessage.InputConsumed`). Input not acknowledged before the turn's result was not consumed and is discarded by the runtime; the host keeps it for redelivery. nxs is offered the capability during initialization; Claude Code does not advertise it.
 
+### Fixed
+
+- Fix `ProcessManager` `WriteJSON` + `Close` deadlock on full stdin pipes, synchronize `Start`/`Close`/`Wait`/`ReadJSON` so `Wait` does not truncate buffered stdout, preserve `*ProcessCleanupError` and caller cancellation across kill failures and version probes, detect `--settings=<value>` overrides, and scrub `_PRIVATE_KEY`/`SSH_AUTH_SOCK` from CLI probes.
+- Harden `DirectConnectManager`: raise WebSocket read limit to match `MaxBufferSize` (default 1 MiB), synchronize `Start`/`Close` against closed-channel races, persist `Close` errors across repeated calls, escape session IDs and bound `DELETE` / write / error-body timeouts, flush trailing partial JSON on EOF, and surface JSON decode errors.
+- Fix platform process-scope & supervision lifecycle bugs: query Windows Job Object `ActiveProcesses` via `QueryInformationJobObject`, filter macOS `kern.proc.all` by current UID and stop Unix cleanup early on `EPERM`, distinguish exited/zombie processes from `EACCES` and retry `ENOBUFS` in macOS `processscope`, gate `supervision` `Finish` evidence on successful `Register`, give `Host.Finish` its own timeout budget, retry transient `launchctl bootout`, still reap live coalitions on `Recover` revoke failure, and stop wrapping benign `ErrObservationStopped` as `*ProcessCleanupError`.
+
 ## [0.3.0] - 2026-11-24
 
 ### Changed

@@ -19,6 +19,7 @@ type Process struct {
 	paths      Paths
 	reserved   bool
 	submitted  bool
+	registered bool
 	scope      *processscope.Scope
 	monitor    *processscope.ExitMonitor
 	streams    Streams
@@ -100,7 +101,7 @@ func (p *Process) cleanup(ctx context.Context) error {
 		// 即使撤销失败也尽量停止原集合，但不得提交已回收终态或清除持久记录。
 		observed, err := p.scope.Reap(ctx)
 		cleanupErr = errors.Join(cleanupErr, err)
-		if err == nil {
+		if err == nil && p.registered {
 			boot, err := processscope.CurrentBootID()
 			cleanupErr = errors.Join(cleanupErr, err)
 			if err == nil {
@@ -112,7 +113,10 @@ func (p *Process) cleanup(ctx context.Context) error {
 		cleanupErr = errors.Join(cleanupErr, p.monitor.Close())
 	}
 	if cleanupErr == nil && p.reserved {
-		cleanupErr = p.host.Finish(ctx, p.intent, proof)
+		// 给 Host.Finish 独立有界超时，避免前置 removeJob/Reap 耗尽剩余预算导致终态落盘超时。
+		finishCtx, finishCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer finishCancel()
+		cleanupErr = p.host.Finish(finishCtx, p.intent, proof)
 	}
 	return cleanupErr
 }
