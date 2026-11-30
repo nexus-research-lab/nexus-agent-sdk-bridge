@@ -78,6 +78,14 @@ func (l *sessionLifecycle) readError() error {
 }
 
 func (l *sessionLifecycle) setLastErrorResult(text string) {
+	if text == "" {
+		l.stateMu.RLock()
+		empty := l.lastErrorResult == ""
+		l.stateMu.RUnlock()
+		if empty {
+			return
+		}
+	}
 	l.stateMu.Lock()
 	l.lastErrorResult = text
 	l.stateMu.Unlock()

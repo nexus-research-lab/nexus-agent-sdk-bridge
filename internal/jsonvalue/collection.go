@@ -4,21 +4,35 @@ import "encoding/json"
 
 func AnyMap(value any) (map[string]any, bool) {
 	switch typed := value.(type) {
+	case nil:
+		return nil, false
 	case map[string]any:
+		if typed == nil {
+			return nil, false
+		}
 		return typed, true
 	case map[string]string:
+		if typed == nil {
+			return nil, false
+		}
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
 			out[key] = item
 		}
 		return out, true
+	case string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64, json.Number,
+		[]any, []string, []byte, []map[string]any:
+		return nil, false
 	default:
 		data, err := json.Marshal(value)
 		if err != nil {
 			return nil, false
 		}
 		var out map[string]any
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data, &out); err != nil || out == nil {
 			return nil, false
 		}
 		return out, true

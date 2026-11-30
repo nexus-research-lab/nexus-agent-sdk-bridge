@@ -94,6 +94,8 @@ func GetSessionInfo(sessionID string, options SessionLookupOptions) (*SessionInf
 	return &info, nil
 }
 
+var errStopReadingSessionJSONL = errors.New("stop reading session jsonl")
+
 // GetSessionMessages 读取单个会话中的用户和助手消息。
 func GetSessionMessages(sessionID string, options GetSessionMessagesOptions) ([]SessionMessage, error) {
 	if strings.TrimSpace(sessionID) == "" {
@@ -107,35 +109,41 @@ func GetSessionMessages(sessionID string, options GetSessionMessagesOptions) ([]
 		return nil, os.ErrNotExist
 	}
 
-	messages := []SessionMessage{}
+	offset := options.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := options.Limit
+	seen := 0
+	capacity := 0
+	if limit > 0 {
+		capacity = limit
+	}
+	messages := make([]SessionMessage, 0, capacity)
 	if err := readSessionJSONL(record.path, func(payload map[string]any) error {
 		messageType := jsonvalue.TrimmedStringValue(payload["type"])
 		if messageType != "user" && messageType != "assistant" {
 			return nil
 		}
+		if seen < offset {
+			seen++
+			return nil
+		}
+		seen++
 		messages = append(messages, SessionMessage{
 			Type:            messageType,
 			UUID:            jsonvalue.TrimmedStringValue(payload["uuid"]),
 			SessionID:       firstString(payload["sessionId"], record.info.SessionID),
 			Message:         payload["message"],
 			ParentToolUseID: stringPointer(payload["parent_tool_use_id"]),
-			Raw:             cloneAnyMap(payload),
+			Raw:             payload,
 		})
+		if limit > 0 && len(messages) >= limit {
+			return errStopReadingSessionJSONL
+		}
 		return nil
-	}); err != nil {
+	}); err != nil && !errors.Is(err, errStopReadingSessionJSONL) {
 		return nil, err
-	}
-
-	offset := options.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(messages) {
-		return []SessionMessage{}, nil
-	}
-	messages = messages[offset:]
-	if options.Limit > 0 && options.Limit < len(messages) {
-		messages = messages[:options.Limit]
 	}
 	return messages, nil
 }
@@ -240,7 +248,28 @@ func findSessionRecord(sessionID string, directory string) (*sessionRecord, erro
 	if err != nil {
 		return nil, err
 	}
+	// 先按规范文件名 <sessionID>.jsonl 精确命中，避免大目录全量逐行解析。
+	targetName := sessionID + ".jsonl"
 	for _, file := range files {
+		if filepath.Base(file) != targetName {
+			continue
+		}
+		record, err := parseSessionFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if record.info.SessionID != sessionID {
+			continue
+		}
+		if directory != "" && !sessionMatchesDirectory(record, directory, true) {
+			continue
+		}
+		return &record, nil
+	}
+	for _, file := range files {
+		if filepath.Base(file) == targetName {
+			continue
+		}
 		record, err := parseSessionFile(file)
 		if err != nil {
 			return nil, err

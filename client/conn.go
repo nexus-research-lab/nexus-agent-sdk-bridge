@@ -293,6 +293,7 @@ func (c *sessionCore) resetLifecycleIfNeededLocked() {
 	c.streams = newSessionStreams(streams.buffer)
 	c.lifecycle.resetRuntimeState("")
 	c.inflightRequests.reset()
+	c.hookCallbacks.reset()
 	if !c.customTransport {
 		c.transport = nil
 	}
@@ -651,6 +652,7 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 
 	messagesSeen := 0
 	streamDiagnostics := streamDiagnosticsTracker{}
+	lastSessionID := c.lifecycle.sessionIDValue()
 	for {
 		payload, err := activeTransport.ReadJSON()
 		if err != nil {
@@ -680,8 +682,9 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 			message = c.attachPermissionErrorCodes(message)
 			message = normalizeAPIRetrySystemMessage(message)
 
-			if message.SessionID != "" {
+			if message.SessionID != "" && message.SessionID != lastSessionID {
 				c.lifecycle.setSessionID(message.SessionID)
+				lastSessionID = message.SessionID
 			}
 			messagesSeen++
 			streamStop := streamDiagnostics.observe(message, messagesSeen)
@@ -766,9 +769,6 @@ func (c *sessionCore) sendInternalRawMessage(message map[string]any, sessionID s
 }
 
 func (c *sessionCore) emitMessageFor(streams *sessionStreams, message protocol.ReceivedMessage) bool {
-	if message.Type == protocol.MessageTypeResult {
-		streams.signalFirstResult()
-	}
 	select {
 	case streams.messages <- message:
 		return true

@@ -53,7 +53,7 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 		return errors.Join(errors.New("process: manager closed during supervised start"), supervisedCleanupError(p.Close(context.Background())))
 	}
 	m.stdin, m.stdout, m.stderr = streams.Stdin, streams.Stdout, streams.Stderr
-	m.reader = bufio.NewReader(streams.Stdout)
+	m.reader = bufio.NewReaderSize(streams.Stdout, defaultReadBufferSize)
 	m.maxBufferSize = maxBuffer
 	m.stateMu.Unlock()
 

@@ -30,6 +30,8 @@ import (
 const defaultCloseTimeout = 5 * time.Second
 const defaultStderrDrainTimeout = 100 * time.Millisecond
 const defaultMaxBufferSize = 1024 * 1024
+const defaultReadBufferSize = 64 * 1024
+const maxStderrLineBytes = 64 * 1024
 const diagnosticTextLimit = 2048
 const diagnosticTailLimit = 4096
 const minimumCommandVersion = "2.0.0"
@@ -401,7 +403,7 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 	m.stdin = stdin
 	m.stdout = stdoutReader
 	m.stdoutWriter = stdoutWriter
-	m.reader = bufio.NewReader(stdoutReader)
+	m.reader = bufio.NewReaderSize(stdoutReader, defaultReadBufferSize)
 	m.maxBufferSize = maxBuffer
 	m.stderr = stderrReader
 	m.stderrWriter = stderrWriter
@@ -1172,9 +1174,9 @@ func (m *ProcessManager) readStderr(stderr io.Reader) {
 		return
 	}
 
-	reader := bufio.NewReader(stderr)
+	reader := bufio.NewReaderSize(stderr, 16*1024)
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := readBoundedLine(reader, maxStderrLineBytes)
 		line = strings.TrimSpace(line)
 		if line != "" {
 			m.stderrTail.Append(line)
@@ -1192,6 +1194,31 @@ func (m *ProcessManager) readStderr(stderr io.Reader) {
 			})
 			return
 		}
+	}
+}
+
+// readBoundedLine 按行读取 stderr，单行超过 limit 时丢弃剩余字节直到换行或 EOF，避免无换行大输出耗尽内存。
+func readBoundedLine(reader *bufio.Reader, limit int) (string, error) {
+	var buf []byte
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(buf) == 0 && !errors.Is(err, bufio.ErrBufferFull) {
+			if limit >= 0 && len(fragment) > limit {
+				fragment = fragment[:limit]
+			}
+			return string(fragment), err
+		}
+		if len(fragment) > 0 && len(buf) < limit {
+			take := limit - len(buf)
+			if len(fragment) < take {
+				take = len(fragment)
+			}
+			buf = append(buf, fragment[:take]...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(buf), err
 	}
 }
 
@@ -1450,20 +1477,16 @@ func normalizeExitErrorWithStderr(err error, stderrTail string) error {
 }
 
 func readJSONLine(reader *bufio.Reader, maxBufferSize int) ([]byte, error) {
-	buffer := make([]byte, 0, 256)
+	var buffer []byte
 	for {
-		if line, ok := consumeBufferedLine(reader, false); ok {
-			if len(buffer)+len(line) > maxBufferSize {
-				return nil, fmt.Errorf("process: JSON message exceeded maximum buffer size of %d bytes", maxBufferSize)
-			}
-			buffer = append(buffer, line...)
-			return bytes.TrimSpace(buffer), nil
-		}
-
 		fragment, err := reader.ReadSlice('\n')
 		if len(fragment) > 0 {
 			if len(buffer)+len(fragment) > maxBufferSize {
 				return nil, fmt.Errorf("process: JSON message exceeded maximum buffer size of %d bytes", maxBufferSize)
+			}
+			// 单缓冲命中的常规行直接零拷贝返回；仅跨缓冲或需拼接多片时才分配并追加。
+			if len(buffer) == 0 && (err == nil || errors.Is(err, io.EOF) || isClosedReadError(err)) {
+				return bytes.TrimSpace(fragment), nil
 			}
 			buffer = append(buffer, fragment...)
 		}
@@ -1473,24 +1496,7 @@ func readJSONLine(reader *bufio.Reader, maxBufferSize int) ([]byte, error) {
 			return bytes.TrimSpace(buffer), nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
-		case isClosedReadError(err):
-			if line, ok := consumeBufferedLine(reader, true); ok {
-				if len(buffer)+len(line) > maxBufferSize {
-					return nil, fmt.Errorf("process: JSON message exceeded maximum buffer size of %d bytes", maxBufferSize)
-				}
-				buffer = append(buffer, line...)
-			}
-			if len(buffer) == 0 {
-				return nil, io.EOF
-			}
-			return bytes.TrimSpace(buffer), nil
-		case errors.Is(err, io.EOF):
-			if line, ok := consumeBufferedLine(reader, true); ok {
-				if len(buffer)+len(line) > maxBufferSize {
-					return nil, fmt.Errorf("process: JSON message exceeded maximum buffer size of %d bytes", maxBufferSize)
-				}
-				buffer = append(buffer, line...)
-			}
+		case errors.Is(err, io.EOF), isClosedReadError(err):
 			if len(buffer) == 0 {
 				return nil, io.EOF
 			}
@@ -1499,28 +1505,6 @@ func readJSONLine(reader *bufio.Reader, maxBufferSize int) ([]byte, error) {
 			return nil, err
 		}
 	}
-}
-
-func consumeBufferedLine(reader *bufio.Reader, allowPartial bool) ([]byte, bool) {
-	buffered := reader.Buffered()
-	if buffered <= 0 {
-		return nil, false
-	}
-	peeked, err := reader.Peek(buffered)
-	if err != nil || len(peeked) == 0 {
-		return nil, false
-	}
-	if index := bytes.IndexByte(peeked, '\n'); index >= 0 {
-		line := append([]byte(nil), peeked[:index+1]...)
-		_, _ = reader.Discard(index + 1)
-		return line, true
-	}
-	if !allowPartial {
-		return nil, false
-	}
-	line := append([]byte(nil), peeked...)
-	_, _ = reader.Discard(len(peeked))
-	return line, true
 }
 
 func isClosedReadError(err error) bool {

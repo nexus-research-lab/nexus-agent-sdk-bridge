@@ -389,43 +389,51 @@ func (c *sessionCore) initializationResult(ctx context.Context) (InitializationR
 }
 
 func (c *sessionCore) supportedCommands(ctx context.Context) ([]SlashCommand, error) {
-	result, err := c.initializationResult(ctx)
-	if err != nil {
-		return nil, err
+	_ = ctx
+	if !c.isConnected() {
+		return nil, ErrNotConnected
 	}
-	return result.Commands, nil
+	return slashCommandsFromRuntime(c.lifecycle.initializeResponseValue().Commands), nil
 }
 
 func (c *sessionCore) supportedModels(ctx context.Context) ([]ModelInfo, error) {
-	result, err := c.initializationResult(ctx)
-	if err != nil {
-		return nil, err
+	_ = ctx
+	if !c.isConnected() {
+		return nil, ErrNotConnected
 	}
-	return result.Models, nil
+	return modelInfosFromRuntime(c.lifecycle.initializeResponseValue().Models), nil
 }
 
 func (c *sessionCore) supportedAgents(ctx context.Context) ([]AgentInfo, error) {
-	result, err := c.initializationResult(ctx)
-	if err != nil {
-		return nil, err
+	_ = ctx
+	if !c.isConnected() {
+		return nil, ErrNotConnected
 	}
-	return result.Agents, nil
+	return agentInfosFromRuntime(c.lifecycle.initializeResponseValue().Agents), nil
 }
 
 func (c *sessionCore) accountInfo(ctx context.Context) (AccountInfo, error) {
-	result, err := c.initializationResult(ctx)
-	if err != nil {
-		return AccountInfo{}, err
+	_ = ctx
+	if !c.isConnected() {
+		return AccountInfo{}, ErrNotConnected
 	}
-	return result.Account, nil
+	return accountInfoFromRuntime(c.lifecycle.initializeResponseValue().Account), nil
 }
 
 func (c *sessionCore) serverInfo(ctx context.Context) (map[string]any, error) {
-	result, err := c.initializationResult(ctx)
-	if err != nil {
-		return nil, err
+	_ = ctx
+	if !c.isConnected() {
+		return nil, ErrNotConnected
 	}
-	return jsonvalue.CloneMap(result.Raw), nil
+	opts := c.optionsSnapshot()
+	raw := jsonvalue.CloneMap(c.lifecycle.initializeResponseValue().Raw)
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	raw["session_id"] = c.currentSessionID()
+	raw["cwd"] = opts.CWD
+	raw["model"] = opts.Model
+	return raw, nil
 }
 
 func (o Options) resolvedMCPServers() map[string]mcp.ServerConfig {

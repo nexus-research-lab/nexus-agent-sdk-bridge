@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file.
 
 - Add running input: with `client.CapabilityRunningInput` (`running_input_v1`) negotiated, `Session.SendRunningInput` sends a `user` message with an `input_id` to the running turn without starting a new one. The runtime adds it before the next model request and acknowledges it with the new `system/input_consumed` message (`SystemMessage.InputConsumed`). Input not acknowledged before the turn's result was not consumed and is discarded by the runtime; the host keeps it for redelivery. nxs is offered the capability during initialization; Claude Code does not advertise it.
 
+### Changed
+
+- Optimize stream-json decoding, transport reading, and session history hot paths while bounding memory growth: short-circuit nil/scalar values in `jsonvalue.AnyMap`, remove redundant per-block and hook payload deep copies, use 64 KiB `bufio.Reader` with zero-copy fast-path line reads and bounded stderr line reading, cap `tools.NewHostCommandTool` stdout/stderr buffers, clear hook callback state on reconnect, read targeted `InitializationResult` slices without full-struct cloning, and paginate `GetSessionMessages` with early stop and direct `<sessionID>.jsonl` lookup.
+
 ### Fixed
 
 - Fix `ProcessManager` `WriteJSON` + `Close` deadlock on full stdin pipes, synchronize `Start`/`Close`/`Wait`/`ReadJSON` so `Wait` does not truncate buffered stdout, preserve `*ProcessCleanupError` and caller cancellation across kill failures and version probes, detect `--settings=<value>` overrides, and scrub `_PRIVATE_KEY`/`SSH_AUTH_SOCK` from CLI probes.
