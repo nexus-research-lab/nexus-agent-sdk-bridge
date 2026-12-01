@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/runtimeinfo"
 )
 
 // ContextUsageCategory 表示上下文使用分类。
@@ -180,29 +179,138 @@ type AutoDreamResult struct {
 	Raw              map[string]any  `json:"raw,omitempty"`
 }
 
-func initializationResultFromRuntime(info runtimeinfo.InitializeResponse) InitializationResult {
+// initializeSnapshot 表示 runtime 初始化响应内部快照。
+type initializeSnapshot struct {
+	SessionID             string
+	ProtocolCapabilities  []string
+	Commands              []SlashCommand
+	Agents                []AgentInfo
+	OutputStyle           string
+	AvailableOutputStyles []string
+	Models                []ModelInfo
+	Account               AccountInfo
+	FastModeState         string
+	Raw                   map[string]any
+}
+
+func decodeInitializeSnapshot(payload map[string]any) initializeSnapshot {
+	return initializeSnapshot{
+		SessionID:             jsonvalue.StringValue(payload["session_id"]),
+		ProtocolCapabilities:  jsonvalue.StringSliceValue(payload["protocol_capabilities"]),
+		Commands:              decodeSlashCommands(payload["commands"]),
+		Agents:                decodeAgents(payload["agents"]),
+		OutputStyle:           jsonvalue.StringValue(payload["output_style"]),
+		AvailableOutputStyles: jsonvalue.StringSliceValue(payload["available_output_styles"]),
+		Models:                decodeModels(payload["models"]),
+		Account:               decodeAccountInfo(payload["account"]),
+		FastModeState:         jsonvalue.StringValue(payload["fast_mode_state"]),
+		Raw:                   payload,
+	}
+}
+
+func decodeSlashCommands(raw any) []SlashCommand {
+	items := jsonvalue.MapSliceValue(raw)
+	result := make([]SlashCommand, 0, len(items))
+	for _, item := range items {
+		if userInvocable := parseOptionalBool(item["userInvocable"]); userInvocable != nil && !*userInvocable {
+			continue
+		}
+		name := strings.TrimSpace(jsonvalue.StringValue(item["name"]))
+		if name == "" {
+			continue
+		}
+		result = append(result, SlashCommand{
+			Name:         name,
+			Description:  jsonvalue.StringValue(item["description"]),
+			ArgumentHint: jsonvalue.StringValue(item["argumentHint"]),
+			Raw:          item,
+		})
+	}
+	return result
+}
+
+func parseOptionalBool(value any) *bool {
+	switch typed := value.(type) {
+	case bool:
+		result := typed
+		return &result
+	case string:
+		switch strings.TrimSpace(strings.ToLower(typed)) {
+		case "true":
+			result := true
+			return &result
+		case "false":
+			result := false
+			return &result
+		}
+	}
+	return nil
+}
+
+func decodeModels(raw any) []ModelInfo {
+	items := jsonvalue.MapSliceValue(raw)
+	result := make([]ModelInfo, 0, len(items))
+	for _, item := range items {
+		value := jsonvalue.StringValue(item["value"])
+		result = append(result, ModelInfo{
+			ID:          value,
+			Name:        value,
+			DisplayName: jsonvalue.StringValue(item["displayName"]),
+			Vendor:      jsonvalue.StringValue(item["description"]),
+			Raw:         item,
+		})
+	}
+	return result
+}
+
+func decodeAgents(raw any) []AgentInfo {
+	items := jsonvalue.MapSliceValue(raw)
+	result := make([]AgentInfo, 0, len(items))
+	for _, item := range items {
+		result = append(result, AgentInfo{
+			Name:        jsonvalue.StringValue(item["name"]),
+			Description: jsonvalue.StringValue(item["description"]),
+			Prompt:      jsonvalue.StringValue(item["prompt"]),
+			Model:       jsonvalue.StringValue(item["model"]),
+			Raw:         item,
+		})
+	}
+	return result
+}
+
+func decodeAccountInfo(raw any) AccountInfo {
+	item := jsonvalue.MapValue(raw)
+	return AccountInfo{
+		Email:            jsonvalue.StringValue(item["email"]),
+		Organization:     jsonvalue.StringValue(item["organization"]),
+		SubscriptionType: jsonvalue.StringValue(item["subscriptionType"]),
+		TokenSource:      jsonvalue.StringValue(item["tokenSource"]),
+		APIKeySource:     jsonvalue.StringValue(item["apiKeySource"]),
+		APIProvider:      jsonvalue.StringValue(item["apiProvider"]),
+		Raw:              item,
+	}
+}
+
+func cloneInitializationResult(info initializeSnapshot) InitializationResult {
 	raw := jsonvalue.CloneMap(info.Raw)
 	if raw == nil {
 		raw = map[string]any{}
 	}
 	return InitializationResult{
-		Account:               accountInfoFromRuntime(info.Account),
-		Agents:                agentInfosFromRuntime(info.Agents),
+		Account:               cloneAccountInfo(info.Account),
+		Agents:                cloneAgentInfos(info.Agents),
 		AvailableOutputStyles: jsonvalue.CloneStringSlice(info.AvailableOutputStyles),
-		Commands:              slashCommandsFromRuntime(info.Commands),
-		Models:                modelInfosFromRuntime(info.Models),
+		Commands:              cloneSlashCommands(info.Commands),
+		Models:                cloneModelInfos(info.Models),
 		OutputStyle:           info.OutputStyle,
 		FastModeState:         info.FastModeState,
 		Raw:                   raw,
 	}
 }
 
-func slashCommandsFromRuntime(commands []runtimeinfo.SlashCommandInfo) []SlashCommand {
+func cloneSlashCommands(commands []SlashCommand) []SlashCommand {
 	result := make([]SlashCommand, 0, len(commands))
 	for _, command := range commands {
-		if command.UserInvocable != nil && !*command.UserInvocable {
-			continue
-		}
 		name := strings.TrimSpace(command.Name)
 		if name == "" {
 			continue
@@ -217,7 +325,7 @@ func slashCommandsFromRuntime(commands []runtimeinfo.SlashCommandInfo) []SlashCo
 	return result
 }
 
-func modelInfosFromRuntime(models []runtimeinfo.ModelInfo) []ModelInfo {
+func cloneModelInfos(models []ModelInfo) []ModelInfo {
 	result := make([]ModelInfo, 0, len(models))
 	for _, model := range models {
 		result = append(result, ModelInfo{
@@ -231,7 +339,7 @@ func modelInfosFromRuntime(models []runtimeinfo.ModelInfo) []ModelInfo {
 	return result
 }
 
-func agentInfosFromRuntime(agents []runtimeinfo.AgentInfo) []AgentInfo {
+func cloneAgentInfos(agents []AgentInfo) []AgentInfo {
 	result := make([]AgentInfo, 0, len(agents))
 	for _, agent := range agents {
 		result = append(result, AgentInfo{
@@ -245,7 +353,7 @@ func agentInfosFromRuntime(agents []runtimeinfo.AgentInfo) []AgentInfo {
 	return result
 }
 
-func accountInfoFromRuntime(account runtimeinfo.AccountInfo) AccountInfo {
+func cloneAccountInfo(account AccountInfo) AccountInfo {
 	raw := jsonvalue.CloneMap(account.Raw)
 	if raw == nil {
 		raw = map[string]any{}

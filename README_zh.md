@@ -12,26 +12,10 @@ Agent runtime。
 Bridge 负责启动或连接 runtime、传递类型化消息并暴露运行期控制。它不实现
 agent loop，也不包含模型 runtime。
 
-宿主在 nxs 协商 `CapabilitySubagentControl` 后，可通过 `Session.Control().ControlSubagent` 在当前父会话 MCP 调用内管理子任务。协议与取消边界见 [runtime contract](docs/runtime-contract.md#subagent-control)；Claude Code 不提供此扩展。
-
-
-宿主可用 `SandboxSettings.RequireSandbox` 要求 nxs 确认 `required_sandbox_v1` 后才发送任务；不支持的运行时连接失败。这表示必需执行约束，不表示平台后端已可用，详见 [协议](docs/runtime-contract.zh-CN.md#必需沙箱执行)。
-
-同时设置 `RequireFileTools: true` 可单独要求原生 Read/Write/Edit 的 `sandbox_file_tools_v1` 合同；只确认命令沙箱的旧运行时不能收到任务。这不代表所有 SDK IO 已受限，详见 [覆盖范围](docs/runtime-contract.zh-CN.md#原生文件工具隔离)。
-
-再设置 `RequireSearchTools: true` 可要求 `sandbox_search_tools_v1`，确认 Glob/Grep 的路径检查、rg 和结果元数据边界。只具备旧文件能力的运行时不能收到任务，详见 [搜索合同](docs/runtime-contract.zh-CN.md#搜索工具隔离)。
-
-设置 `RequireMediaNetwork: true` 独立确认远程图片的逐请求网络检查、重定向和受控物化，依赖命令、文件及本地媒体合同。详见 [媒体网络合同](docs/runtime-contract.zh-CN.md#远程图片网络)。
-
-同时要求命令和文件合同后，设置 `RequireMediaFiles: true` 可独立确认 ViewImage 与模型预处理的本地图片读取。旧版本在任务写入前拒绝；远程媒体网络独立验收，详见 [媒体文件合同](docs/runtime-contract.zh-CN.md#本地媒体文件隔离)。
-
-`SandboxSettings.Resources` 另要求 `sandbox_resources_v1`，选择工作区写入范围及宿主已准备的私有 scratch；当前 macOS 支持范围与生命周期责任见 [资源合同](docs/runtime-contract.zh-CN.md#宿主资源写入范围)。
-
-Claude Code 需要使用自身受限模式时，设置 `SandboxSettings.RequireClaudeRestricted: true`。Bridge 只在 `RuntimeClaude` 下加入并检查类型化的 `--restricted` 启动合同；Full Access 不要求该合同。这不是 nxs 的 `required_sandbox_v1`，也不证明 Claude SDK 的完整 IO 已隔离，详见 [Claude 原生受限启动](docs/runtime-contract.zh-CN.md#claude-原生受限启动)。
-
-同时要求命令和文件合同后，设置 `RequireContextFiles: true` 可确认启动指令与 compact 文件恢复的边界，详见 [上下文文件合同](docs/runtime-contract.zh-CN.md#上下文文件隔离)。
-
-同时要求命令和文件合同后，设置 `RequireSkillFiles: true` 可独立确认 Skill 目录、正文、动态发现、Git 忽略与 remember 设置读取。启动配置、hook 和后台 IO 继续独立验收，详见 [Skill 文件合同](docs/runtime-contract.zh-CN.md#skill-文件隔离)。
+所有可选能力——包括子任务控制、nxs 分项沙箱合同（`SandboxSettings.RequireSandbox`、
+各项 `Require*` 与 `Resources`）以及 Claude Code 受限启动
+（`RequireClaudeRestricted`）——均在发送任务前通过 `initialize` 显式协商确认。
+完整能力范围与 runtime 差异见 [Runtime 契约](./docs/runtime-contract.zh-CN.md)。
 
 ## 前置条件
 

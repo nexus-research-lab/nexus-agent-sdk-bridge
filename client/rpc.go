@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpwire"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
@@ -376,7 +376,7 @@ func (c *sessionCore) initializationResult(ctx context.Context) (InitializationR
 		return InitializationResult{}, ErrNotConnected
 	}
 	opts := c.optionsSnapshot()
-	result := initializationResultFromRuntime(c.lifecycle.initializeResponseValue())
+	result := cloneInitializationResult(c.lifecycle.initializeResponseValue())
 	raw := result.Raw
 	if raw == nil {
 		raw = map[string]any{}
@@ -393,7 +393,7 @@ func (c *sessionCore) supportedCommands(ctx context.Context) ([]SlashCommand, er
 	if !c.isConnected() {
 		return nil, ErrNotConnected
 	}
-	return slashCommandsFromRuntime(c.lifecycle.initializeResponseValue().Commands), nil
+	return cloneSlashCommands(c.lifecycle.initializeResponseValue().Commands), nil
 }
 
 func (c *sessionCore) supportedModels(ctx context.Context) ([]ModelInfo, error) {
@@ -401,7 +401,7 @@ func (c *sessionCore) supportedModels(ctx context.Context) ([]ModelInfo, error) 
 	if !c.isConnected() {
 		return nil, ErrNotConnected
 	}
-	return modelInfosFromRuntime(c.lifecycle.initializeResponseValue().Models), nil
+	return cloneModelInfos(c.lifecycle.initializeResponseValue().Models), nil
 }
 
 func (c *sessionCore) supportedAgents(ctx context.Context) ([]AgentInfo, error) {
@@ -409,7 +409,7 @@ func (c *sessionCore) supportedAgents(ctx context.Context) ([]AgentInfo, error) 
 	if !c.isConnected() {
 		return nil, ErrNotConnected
 	}
-	return agentInfosFromRuntime(c.lifecycle.initializeResponseValue().Agents), nil
+	return cloneAgentInfos(c.lifecycle.initializeResponseValue().Agents), nil
 }
 
 func (c *sessionCore) accountInfo(ctx context.Context) (AccountInfo, error) {
@@ -417,7 +417,7 @@ func (c *sessionCore) accountInfo(ctx context.Context) (AccountInfo, error) {
 	if !c.isConnected() {
 		return AccountInfo{}, ErrNotConnected
 	}
-	return accountInfoFromRuntime(c.lifecycle.initializeResponseValue().Account), nil
+	return cloneAccountInfo(c.lifecycle.initializeResponseValue().Account), nil
 }
 
 func (c *sessionCore) serverInfo(ctx context.Context) (map[string]any, error) {
@@ -437,11 +437,11 @@ func (c *sessionCore) serverInfo(ctx context.Context) (map[string]any, error) {
 }
 
 func (o Options) resolvedMCPServers() map[string]mcp.ServerConfig {
-	return mcpwire.ResolveServers(o.MCP.Servers, o.MCP.SDKServers)
+	return mcpbridge.ResolveServers(o.MCP.Servers, o.MCP.SDKServers)
 }
 
 func (o Options) sdkMCPServerRegistry() map[string]mcp.SDKMCPServer {
-	return mcpwire.SDKServerRegistry(o.MCP.Servers, o.MCP.SDKServers)
+	return mcpbridge.SDKServerRegistry(o.MCP.Servers, o.MCP.SDKServers)
 }
 
 // getMCPStatus 获取 MCP 服务器状态。
@@ -460,7 +460,7 @@ func (c *sessionCore) getMCPStatus(ctx context.Context) (mcp.StatusResponse, err
 	if err != nil {
 		return mcp.StatusResponse{}, err
 	}
-	decoded := mcpwire.DecodeStatusResponse(response)
+	decoded := mcpbridge.DecodeStatusResponse(response)
 	return decoded, nil
 }
 
@@ -470,7 +470,7 @@ func (c *sessionCore) setMCPServers(ctx context.Context, servers map[string]mcp.
 		return mcp.SetServersResult{}, ErrNotConnected
 	}
 
-	serializedServers, sdkServers, err := mcpwire.SerializeServers(servers)
+	serializedServers, sdkServers, err := mcpbridge.SerializeServers(servers)
 	if err != nil {
 		return mcp.SetServersResult{}, err
 	}
@@ -488,7 +488,7 @@ func (c *sessionCore) setMCPServers(ctx context.Context, servers map[string]mcp.
 	}
 
 	c.replaceSDKMCPServers(sdkServers)
-	decoded := mcpwire.DecodeSetServersResult(response)
+	decoded := mcpbridge.DecodeSetServersResult(response)
 	return decoded, nil
 }
 

@@ -3,9 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpserver"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 )
 
 // Context provides SDK runtime context for one custom tool call.
@@ -175,7 +176,7 @@ func NewTyped[T any](
 
 // JSONSchemaFor infers a JSON Schema from a Go type.
 func JSONSchemaFor[T any]() (map[string]any, error) {
-	return mcpserver.JSONSchemaFor[T]()
+	return mcpbridge.JSONSchemaFor[T]()
 }
 
 // Name returns the tool's unique name.
@@ -223,21 +224,21 @@ func (d Definition) ToolMetadata() Metadata {
 	}
 }
 
-func sdkTool(tool Tool) mcpserver.Tool {
+func sdkTool(tool Tool) mcpbridge.Tool {
 	metadata := metadataForTool(tool)
-	return mcpserver.Tool{
+	return mcpbridge.Tool{
 		Name:        tool.Name(),
 		Description: tool.Description(),
 		InputSchema: tool.InputSchema(),
 		SearchHint:  metadata.SearchHint,
 		AlwaysLoad:  metadata.AlwaysLoad,
 		Annotations: sdkAnnotations(metadata.Annotations),
-		Handler: func(ctx context.Context, input map[string]any) (mcpserver.ToolResult, error) {
+		Handler: func(ctx context.Context, input map[string]any) (mcpbridge.ToolResult, error) {
 			result, err := tool.Call(ctx, input, toolCallContext(ctx))
 			if err != nil {
-				return mcpserver.ToolResult{}, err
+				return mcpbridge.ToolResult{}, err
 			}
-			return mcpserver.ToolResult{
+			return mcpbridge.ToolResult{
 				Content:           result.Content,
 				StructuredContent: result.StructuredContent,
 				Meta:              result.Meta,
@@ -270,11 +271,11 @@ func cloneAnnotations(annotations *Annotations) *Annotations {
 	return &copy
 }
 
-func sdkAnnotations(annotations *Annotations) *mcpserver.ToolAnnotations {
+func sdkAnnotations(annotations *Annotations) *mcpbridge.ToolAnnotations {
 	if annotations == nil {
 		return nil
 	}
-	return &mcpserver.ToolAnnotations{
+	return &mcpbridge.ToolAnnotations{
 		ReadOnlyHint:       annotations.ReadOnlyHint,
 		DestructiveHint:    annotations.DestructiveHint,
 		IdempotentHint:     annotations.IdempotentHint,
@@ -299,5 +300,109 @@ func Text(text string) Result {
 func Error(text string) Result {
 	result := Text(text)
 	result.IsError = true
+	return result
+}
+
+type callContextKey struct{}
+
+// withMCPCallContext 每次请求都替换上下文，防止缺省元数据继承上一层调用身份。
+func withMCPCallContext(ctx context.Context, message map[string]any) context.Context {
+	call := Context{}
+	if message["method"] == "tools/call" {
+		params, _ := message["params"].(map[string]any)
+		meta, _ := params["_meta"].(map[string]any)
+		call.ToolUseID, _ = meta["claudecode/toolUseId"].(string)
+		for key, value := range meta {
+			if text, ok := value.(string); ok {
+				if call.Metadata == nil {
+					call.Metadata = map[string]string{}
+				}
+				call.Metadata[key] = text
+			}
+		}
+	}
+	return context.WithValue(ctx, callContextKey{}, call)
+}
+
+// toolCallContext 返回调用独立副本，工具修改元数据不会影响并发或嵌套调用。
+func toolCallContext(ctx context.Context) *Context {
+	call, _ := ctx.Value(callContextKey{}).(Context)
+	if call.Metadata != nil {
+		cloned := make(map[string]string, len(call.Metadata))
+		for key, value := range call.Metadata {
+			cloned[key] = value
+		}
+		call.Metadata = cloned
+	}
+	return &call
+}
+
+// Resource defines an MCP resource exposed by an SDK-hosted MCP server.
+type Resource struct {
+	URI         string
+	Name        string
+	Description string
+	MIMEType    string
+	Text        string
+	Blob        []byte
+}
+
+// SDKMCPServerOptions configures an in-process SDK MCP server.
+type SDKMCPServerOptions struct {
+	Name      string
+	Version   string
+	Tools     []Tool
+	Resources []Resource
+}
+
+// SimpleSDKMCPServer is a minimal in-process MCP server with tools/resources.
+type SimpleSDKMCPServer struct {
+	server *mcpbridge.SimpleServer
+}
+
+// CreateSDKMCPServer creates an in-process SDK MCP server.
+func CreateSDKMCPServer(options SDKMCPServerOptions) *SimpleSDKMCPServer {
+	version := options.Version
+	if version == "" {
+		version = "0.0.0"
+	}
+	server := mcpbridge.CreateServer(options.Name, version, sdkTools(options.Tools))
+	if len(options.Resources) > 0 {
+		server.WithResources(sdkResources(options.Resources))
+	}
+	return &SimpleSDKMCPServer{server: server}
+}
+
+// HandleMessage handles one MCP JSON-RPC message.
+func (s *SimpleSDKMCPServer) HandleMessage(ctx context.Context, message map[string]any) (map[string]any, error) {
+	if s == nil || s.server == nil {
+		return nil, errors.New("tools: sdk mcp server is nil")
+	}
+	return s.server.HandleMessage(withMCPCallContext(ctx, message), message)
+}
+
+func sdkTools(definitions []Tool) []mcpbridge.Tool {
+	tools := make([]mcpbridge.Tool, 0, len(definitions))
+	for _, definition := range definitions {
+		if definition == nil {
+			continue
+		}
+		tools = append(tools, sdkTool(definition))
+	}
+	return tools
+}
+
+func sdkResources(resources []Resource) []mcpbridge.Resource {
+	result := make([]mcpbridge.Resource, 0, len(resources))
+	for _, resource := range resources {
+		result = append(result, mcpbridge.Resource{
+			URI:         resource.URI,
+			Name:        resource.Name,
+			Description: resource.Description,
+			MIMEType:    resource.MIMEType,
+			Text:        resource.Text,
+			Blob:        append([]byte(nil), resource.Blob...),
+		})
+	}
 	return result
 }

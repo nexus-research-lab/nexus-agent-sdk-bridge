@@ -9,7 +9,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 // Recovery 只能来自可信宿主持久记录。Registration=nil 仅适用于尚未登记/放行的
@@ -25,8 +25,8 @@ type RecoveryHost interface {
 }
 
 type recoveryOps struct {
-	observe func() (processscope.Observer, error)
-	restore func(Registration) (func(context.Context) (processscope.Evidence, error), error)
+	observe func() (supervise.Observer, error)
+	restore func(Registration) (func(context.Context) (supervise.Evidence, error), error)
 	revoke  func(context.Context, Intent) error
 	boot    func() (string, error)
 }
@@ -36,16 +36,16 @@ type recoveryOps struct {
 // 失败保留原持久记录，重试只重复撤销/回收，不重复执行任务。
 func Recover(ctx context.Context, record Recovery, host RecoveryHost) error {
 	return recoverLaunch(ctx, record, host, recoveryOps{
-		observe: processscope.ObserveSelf,
-		restore: func(r Registration) (func(context.Context) (processscope.Evidence, error), error) {
-			scope, err := processscope.Restore(r)
+		observe: supervise.ObserveSelf,
+		restore: func(r Registration) (func(context.Context) (supervise.Evidence, error), error) {
+			scope, err := supervise.Restore(r)
 			if err != nil {
 				return nil, err
 			}
 			return scope.Reap, nil
 		},
 		revoke: removeJob,
-		boot:   processscope.CurrentBootID,
+		boot:   supervise.CurrentBootID,
 	})
 }
 
@@ -81,7 +81,7 @@ func recoverLaunch(ctx context.Context, record Recovery, host RecoveryHost, ops 
 	if observer.UID != i.OwnerUID || !validRecoveryBoot(observer.BootID) {
 		return errors.New("recovery observer does not match persisted owner")
 	}
-	var reap func(context.Context) (processscope.Evidence, error)
+	var reap func(context.Context) (supervise.Evidence, error)
 	if record.Registration != nil {
 		reap, err = ops.restore(*record.Registration)
 		if err != nil {

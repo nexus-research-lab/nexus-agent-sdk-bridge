@@ -13,26 +13,12 @@ The bridge starts or connects to a runtime, streams typed messages, and exposes
 runtime controls. It does not implement the agent loop or include a model
 runtime.
 
-Hosts can use `Session.Control().ControlSubagent` after negotiating `CapabilitySubagentControl` with nxs. This control runs within an active parent MCP call; see the [runtime contract](docs/runtime-contract.md#subagent-control). Claude Code does not provide this extension.
-
-
-Hosts may set `SandboxSettings.RequireSandbox` to require `required_sandbox_v1` from nxs before sending a task. Unsupported runtimes fail connection. This guarantees required execution handling, not platform backend availability; see [the contract](docs/runtime-contract.md#required-sandbox-execution).
-
-Add `RequireFileTools: true` to require the separate `sandbox_file_tools_v1` contract for native Read/Write/Edit. A command-only runtime is rejected before receiving a task. This does not claim that all SDK IO is isolated; see [file-tool scope](docs/runtime-contract.md#native-file-tool-confinement).
-
-Add `RequireSearchTools: true` alongside both requirements to require `sandbox_search_tools_v1` for Glob/Grep path checks, ripgrep and result metadata. Older file-only runtimes are rejected before tasks; see [search scope](docs/runtime-contract.md#search-tool-confinement).
-
-Add `RequireMediaNetwork: true` with command, file and local media requirements to require per-request remote-image network checks, controlled redirects and URL materialization. See [remote image networking](docs/runtime-contract.md#remote-image-networking).
-
-Add `RequireMediaFiles: true` with the command and file requirements to require local image confinement for ViewImage and model preprocessing. Older runtimes are rejected before task writes. Remote image networking is separate; see [media scope](docs/runtime-contract.md#local-media-file-confinement).
-
-Add `RequireContextFiles: true` with the command and file requirements for startup instructions and compact file restoration. See [context scope](docs/runtime-contract.md#context-file-confinement).
-
-Add `RequireSkillFiles: true` with the command and file requirements for Skill catalogs, bodies, dynamic discovery, Git ignore queries and memory-availability settings. Startup settings, hooks and background IO remain separate; see [Skill scope](docs/runtime-contract.md#skill-file-confinement).
-
-`SandboxSettings.Resources` additionally requires `sandbox_resources_v1` to select a workspace write scope and a host-prepared private scratch directory. See [resource scope](docs/runtime-contract.md#host-resource-write-scope) for current macOS support and lifecycle limits.
-
-For Claude Code's own restricted mode, set `SandboxSettings.RequireClaudeRestricted: true`. Bridge adds and checks the typed `--restricted` launch contract only for `RuntimeClaude`; Full Access does not require it. This is not nxs `required_sandbox_v1` and does not prove complete Claude SDK IO isolation; see [Claude native restricted launch](docs/runtime-contract.md#claude-native-restricted-launch).
+Optional capabilities — including subagent control, nxs sandbox contracts
+(`SandboxSettings.RequireSandbox`, granular `Require*` scopes, and `Resources`),
+and Claude Code restricted launch (`RequireClaudeRestricted`) — are negotiated
+explicitly during `initialize` before tasks are sent. See the
+[runtime contract](docs/runtime-contract.md) for capability scopes and runtime
+differences.
 
 ## Requirements
 

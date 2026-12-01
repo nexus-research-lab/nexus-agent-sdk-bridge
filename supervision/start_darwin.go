@@ -18,8 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processbootstrap"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 // Start 失败时也可能返回非 nil Process；它保留共享清理状态，不得据此重发任务。
@@ -37,7 +36,7 @@ func Start(ctx context.Context, config Config, command Command) (process *Proces
 	if err != nil {
 		return nil, err
 	}
-	observer, err := processscope.ObserveSelf()
+	observer, err := supervise.ObserveSelf()
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +65,7 @@ func Start(ctx context.Context, config Config, command Command) (process *Proces
 	if !filepath.IsAbs(p.paths.JobFile) || !filepath.IsAbs(p.paths.Socket) || p.paths.JobFile == p.paths.Socket || strings.ContainsRune(p.paths.JobFile+p.paths.Socket, 0) {
 		return p, errors.New("invalid private bootstrap paths")
 	}
-	listener, err := processbootstrap.ListenControlSocket(p.paths.Socket)
+	listener, err := supervise.ListenControlSocket(p.paths.Socket)
 	if err != nil {
 		return p, err
 	}
@@ -107,7 +106,7 @@ func Start(ctx context.Context, config Config, command Command) (process *Proces
 	if err != nil {
 		return p, err
 	}
-	p.scope, err = processscope.CapturePeer(conn, pid)
+	p.scope, err = supervise.CapturePeer(conn, pid)
 	if err != nil {
 		return p, err
 	}
@@ -147,7 +146,7 @@ func Start(ctx context.Context, config Config, command Command) (process *Proces
 		return p, err
 	}
 	// 不重试发送：任何部分写入/断连都保留 released 的未知结果，收尾后才能恢复。
-	if err := processbootstrap.SendLaunch(conn, command, p.childFiles); err != nil {
+	if err := supervise.SendLaunch(conn, command, p.childFiles); err != nil {
 		return p, err
 	}
 	for _, file := range p.childFiles {

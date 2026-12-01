@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/agent"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 )
 
 func TestOptionsTransportConfiguration(t *testing.T) {
@@ -480,4 +484,160 @@ func argValue(t *testing.T, args []string, flag string) string {
 	}
 	t.Fatalf("missing arg %q in %#v", flag, args)
 	return ""
+}
+
+func TestAgentDefinitionToMapAndClone(t *testing.T) {
+	background := true
+	definition := agent.Definition{
+		Description:     "review code",
+		Prompt:          "Review the change.",
+		Tools:           []string{"Read"},
+		DisallowedTools: []string{"Write"},
+		Model:           "sonnet",
+		MCPServers:      []any{map[string]any{"name": "slack"}},
+		Skills:          []string{"review"},
+		InitialPrompt:   "Start here.",
+		MaxTurns:        3,
+		Background:      &background,
+		Memory:          "project",
+		Effort:          "high",
+		PermissionMode:  permission.ModePlan,
+	}
+
+	payload := definition.ToMap()
+	if payload["background"] != true || payload["permissionMode"] != permission.ModePlan || len(payload["mcpServers"].([]any)) != 1 {
+		t.Fatalf("ToMap() = %#v", payload)
+	}
+	for _, key := range []string{"mcp_servers", "permission_mode", "disallowed_tools", "initial_prompt", "max_turns"} {
+		if _, ok := payload[key]; ok {
+			t.Fatalf("payload contains non-CC key %q", key)
+		}
+	}
+
+	clone := definition.Clone()
+	definition.Tools[0] = "Changed"
+	definition.DisallowedTools[0] = "Changed"
+	definition.MCPServers[0] = "changed"
+	definition.Skills[0] = "changed"
+	*clone.Background = false
+
+	if clone.Tools[0] != "Read" || clone.DisallowedTools[0] != "Write" || clone.Skills[0] != "review" || !*definition.Background {
+		t.Fatalf("clone did not isolate mutable fields: clone=%#v orig.bg=%v", clone, *definition.Background)
+	}
+	if got := payload["mcpServers"].([]any)[0].(map[string]any)["name"]; got != "slack" {
+		t.Fatalf("payload mcpServers mutated to %q, want clone", got)
+	}
+}
+
+func TestErrAbortedAndCancellation(t *testing.T) {
+	if err := abortError(context.Canceled); !errors.Is(err, ErrAborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("abortError(Canceled) = %v", err)
+	}
+	if errors.Is(abortError(context.DeadlineExceeded), ErrAborted) {
+		t.Fatal("abortError(DeadlineExceeded) unexpectedly matched ErrAborted")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stream := &Stream{core: newSessionCore(Options{})}
+	if _, err := stream.Recv(ctx); !errors.Is(err, ErrAborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Recv(canceled) = %v, want ErrAborted+Canceled", err)
+	}
+
+	core := newSessionCore(Options{})
+	core.setReadError(context.Canceled)
+	close(core.streams.readDone)
+	if err := core.Wait(); !errors.Is(err, ErrAborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait(canceled) = %v, want ErrAborted+Canceled", err)
+	}
+}
+
+func TestStreamResultReturnsLastStreamStopDiagnostics(t *testing.T) {
+	core := newSessionCore(Options{})
+	streams := core.streams
+	streams.messages <- protocol.ReceivedMessage{
+		Type:      protocol.MessageTypeStreamEvent,
+		SessionID: "session-1",
+		Stream: &protocol.StreamEvent{
+			Event: map[string]any{
+				"type":    "message_start",
+				"message": map[string]any{"id": "assistant-1", "model": "kimi-k2.6"},
+			},
+		},
+	}
+	streams.messages <- protocol.ReceivedMessage{
+		Type:      protocol.MessageTypeStreamEvent,
+		SessionID: "session-1",
+		Stream: &protocol.StreamEvent{
+			Event: map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use"}},
+		},
+	}
+	streams.messages <- protocol.ReceivedMessage{
+		Type:      protocol.MessageTypeStreamEvent,
+		SessionID: "session-1",
+		Stream:    &protocol.StreamEvent{Event: map[string]any{"type": "message_stop"}},
+	}
+	streams.messages <- protocol.ReceivedMessage{Type: protocol.MessageTypeTaskProgress, SessionID: "session-1"}
+	close(streams.messages)
+	close(streams.readDone)
+
+	stream := &Stream{core: core}
+	_, err := stream.Result(context.Background())
+	var streamErr *StreamClosedBeforeTerminalError
+	if !errors.Is(err, ErrNoResult) || errors.Is(err, io.EOF) || !errors.As(err, &streamErr) {
+		t.Fatalf("Result() error = %T %v, want StreamClosedBeforeTerminalError wrapping ErrNoResult", err, err)
+	}
+	stop := streamErr.LastStreamStop
+	if !stop.Observed || stop.MessageIndex != 3 || stop.MessagesAfter != 1 || stop.StopReason != "tool_use" ||
+		stop.SessionID != "session-1" || stop.MessageID != "assistant-1" || stop.Model != "kimi-k2.6" ||
+		!strings.Contains(err.Error(), "messages_after_last_stream_stop=1") {
+		t.Fatalf("LastStreamStop = %+v err=%v", stop, err)
+	}
+}
+
+func TestSessionCapabilities(t *testing.T) {
+	nxsSession := &Session{core: newSessionCore(Options{})}
+	for _, cap := range []Capability{
+		CapabilitySendOptions, CapabilityTypedUsage, CapabilityTerminalCategory,
+		CapabilityInternalContext, CapabilityStopTask, CapabilityInProcessMCP,
+		CapabilitySessionFork, CapabilitySendTaskMessage, CapabilityAutoDream,
+	} {
+		if !nxsSession.Supports(cap) {
+			t.Fatalf("nxs Supports(%s) = false, want true", cap)
+		}
+	}
+	for _, negotiated := range []Capability{CapabilityHookResponseAck, CapabilityMessageExecutionPolicy, CapabilitySubagentControl} {
+		if nxsSession.Supports(negotiated) {
+			t.Fatalf("Supports(%s) = true before negotiation", negotiated)
+		}
+	}
+	if _, err := nxsSession.Control().ControlSubagent(context.Background(), "tool-1", "list", nil); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("unnegotiated ControlSubagent() = %v, want ErrUnsupportedCapability", err)
+	}
+	nxsSession.core.lifecycle.setInitializeResponse(initializeSnapshot{
+		ProtocolCapabilities: []string{
+			hookResponseAckProtocolCapability,
+			messageExecutionPolicyProtocolCapability,
+			subagentControlProtocolCapability,
+		},
+	})
+	for _, negotiated := range []Capability{CapabilityHookResponseAck, CapabilityMessageExecutionPolicy, CapabilitySubagentControl} {
+		if !nxsSession.Supports(negotiated) {
+			t.Fatalf("Supports(%s) = false after negotiation", negotiated)
+		}
+	}
+
+	claude := &Session{core: newSessionCore(Options{Runtime: RuntimeOptions{Kind: RuntimeClaude}})}
+	if !claude.Supports(CapabilityStopTask) || !claude.Supports(CapabilityInProcessMCP) || !claude.Supports(CapabilitySessionFork) {
+		t.Fatal("Claude missing baseline capabilities")
+	}
+	if claude.Supports(CapabilitySendTaskMessage) || claude.Supports(CapabilityAutoDream) {
+		t.Fatal("Claude advertised nxs-only capabilities")
+	}
+	if err := claude.Control().SendTaskMessage(context.Background(), "task-1", "continue", "continue"); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("Claude SendTaskMessage() = %v, want ErrUnsupportedCapability", err)
+	}
+	if _, err := claude.Control().TryAutoDream(context.Background()); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("Claude TryAutoDream() = %v, want ErrUnsupportedCapability", err)
+	}
 }

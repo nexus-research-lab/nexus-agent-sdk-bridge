@@ -12,7 +12,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/supervision"
 )
 
@@ -96,7 +96,7 @@ func supervisedWaitCleanupError(err error) error {
 }
 
 func stripObservationStopped(err error) error {
-	if err == nil || errors.Is(err, processscope.ErrObservationStopped) {
+	if err == nil || errors.Is(err, supervise.ErrObservationStopped) {
 		if joined, ok := err.(interface{ Unwrap() []error }); ok {
 			var kept []error
 			for _, item := range joined.Unwrap() {
@@ -106,7 +106,7 @@ func stripObservationStopped(err error) error {
 			}
 			return errors.Join(kept...)
 		}
-		if err == nil || err == processscope.ErrObservationStopped {
+		if err == nil || err == supervise.ErrObservationStopped {
 			return nil
 		}
 	}

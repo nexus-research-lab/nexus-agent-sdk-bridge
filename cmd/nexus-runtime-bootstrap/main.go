@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processbootstrap"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 func main() {
@@ -15,7 +15,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "runtime bootstrap requires control socket and observer identity")
 		os.Exit(2)
 	}
-	if err := processbootstrap.Run(os.Args[1], os.Args[2]); err != nil {
+	if err := supervise.Run(os.Args[1], os.Args[2]); err != nil {
 		fmt.Fprintln(os.Stderr, "runtime bootstrap admission failed")
 		os.Exit(1)
 	}

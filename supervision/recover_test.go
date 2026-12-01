@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 type recoveryHostFunc func(context.Context, Intent, *Evidence) error
@@ -44,18 +44,18 @@ func TestRecoveryOrderingAndFailures(t *testing.T) {
 				return nil
 			}
 			ops := recoveryOps{
-				observe: func() (processscope.Observer, error) {
+				observe: func() (supervise.Observer, error) {
 					uid := uint32(501)
 					if stage == "wrong_owner" {
 						uid++
 					}
-					return processscope.Observer{UID: uid, BootID: observed}, step("observe")
+					return supervise.Observer{UID: uid, BootID: observed}, step("observe")
 				},
-				restore: func(reg Registration) (func(context.Context) (processscope.Evidence, error), error) {
+				restore: func(reg Registration) (func(context.Context) (supervise.Evidence, error), error) {
 					if err := step("restore"); err != nil {
 						return nil, err
 					}
-					return func(context.Context) (processscope.Evidence, error) {
+					return func(context.Context) (supervise.Evidence, error) {
 						reason := "coalition_reaped"
 						if stage == "boot_changed" {
 							reason = "boot_changed"
@@ -63,7 +63,7 @@ func TestRecoveryOrderingAndFailures(t *testing.T) {
 						if stage == "bad_proof" {
 							reg.CoalitionID++
 						}
-						return processscope.Evidence{Registration: reg, Reason: reason}, step("reap")
+						return supervise.Evidence{Registration: reg, Reason: reason}, step("reap")
 					}, nil
 				},
 				revoke: func(context.Context, Intent) error { return step("revoke") },

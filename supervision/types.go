@@ -7,16 +7,15 @@ import (
 	"context"
 	"os"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processbootstrap"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 // ErrUnavailable 表示当前平台缺少精确监督能力，调用方不得据此降级执行。
-var ErrUnavailable = processscope.ErrUnavailable
+var ErrUnavailable = supervise.ErrUnavailable
 
-type Command = processbootstrap.Launch
-type Registration = processscope.Registration
-type Exit = processscope.RootExit
+type Command = supervise.Launch
+type Registration = supervise.Registration
+type Exit = supervise.RootExit
 
 // Intent 不包含任务正文、环境或命令参数；ID 必须绑定宿主自己的会话代次。
 type Intent struct {

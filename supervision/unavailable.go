@@ -7,10 +7,10 @@ package supervision
 
 import (
 	"context"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 func Start(context.Context, Config, Command) (*Process, error) {
-	return nil, processscope.ErrUnavailable
+	return nil, supervise.ErrUnavailable
 }
-func removeJob(context.Context, Intent) error { return processscope.ErrUnavailable }
+func removeJob(context.Context, Intent) error { return supervise.ErrUnavailable }
