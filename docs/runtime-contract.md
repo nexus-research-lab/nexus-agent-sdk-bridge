@@ -48,10 +48,9 @@ capabilities include typed usage, terminal categories, task stopping,
 in-process MCP, exact-boundary session forking, and provider-neutral runtime
 lifecycle events. Native-only controls currently include task follow-up,
 environment hot updates, and AutoDream. Hook response acknowledgement is
-negotiated during initialization. Native runtimes may also negotiate
-`CapabilityMessageExecutionPolicy`; this allows a host to apply
-`tool_access=none`, `max_output_tokens`, and `skip_auto_memory` to one message
-without changing the Agent's persistent configuration.
+negotiated during initialization. Native runtimes may also negotiate `CapabilityMessageExecutionPolicy`; this allows a host to apply `tool_access=none`, `max_output_tokens`, and `skip_auto_memory` to one message without changing the Agent's persistent configuration.
+
+Native runtimes may also negotiate `CapabilityRuntimeConfig` (`runtime_config_v1`), allowing hosts to pass versioned non-secret runtime parameters (`Options.RuntimeConfig`: model metadata, context/cache settings, memory toggles, instructions/tools, and per-session diagnostics) on `initialize` instead of flat process environment variables. Credentials and OS/sandbox path boundaries stay out of `runtime_config`. Hosts can pair this with `Options.EnvInheritance` (`EnvInheritMinimal` / `EnvInheritNone`) and `Options.UnsetEnv` to isolate child-process environments without empty-string scrubbers.
 
 `SetNextTurnContext` orders internal context blocks by descending priority and
 then by name, content, and metadata. NXS extracts the resulting hidden reminder
@@ -60,7 +59,7 @@ not write it to the transcript. Claude Code's public stdin accepts only user and
 control messages, so the bridge returns the context through its native
 `UserPromptSubmit` hook and lets Claude Code create the attachment.
 
-Capability values are defined in [`client/capability.go`](../client/capability.go).
+Capability values are defined in [`client/state.go`](../client/state.go).
 Runtime names are not a substitute for capability checks.
 
 A `send_task_message` acknowledgement may include a `run` snapshot with `generation` and `status`. Sibling `task_updated` events carry `run_generation`. A generation identifies one run of a reusable task ID. Older runtimes can omit both fields.

@@ -676,6 +676,126 @@ func TestBuildEnvironmentScrubsSecretNamesCaseInsensitivelyOnWindows(t *testing.
 	}
 }
 
+func TestBuildEnvironmentWithPolicyMinimalNoneAndUnset(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"LANG=en_US.UTF-8",
+		"LC_CTYPE=UTF-8",
+		"NODE_OPTIONS=--inspect",
+		"DEBUG=express:*",
+		"NEXUS_AGENT_SDK_DEBUG=1",
+		"ANTHROPIC_API_KEY=leaked-key",
+	}
+
+	minimal := buildEnvironmentForPlatformWithPolicy(
+		base,
+		map[string]string{"NEXUS_MODEL": "claude-sonnet"},
+		[]string{"LANG"},
+		EnvInheritMinimal,
+		"/work",
+		ControlWireDialectNXS,
+		"linux",
+	)
+	if envValue(minimal, "PATH") != "/usr/bin" || envValue(minimal, "HOME") != "/home/user" || envValue(minimal, "LC_CTYPE") != "UTF-8" {
+		t.Fatalf("minimal env missing OS essentials: %#v", minimal)
+	}
+	for _, blocked := range []string{"NODE_OPTIONS", "DEBUG", "NEXUS_AGENT_SDK_DEBUG", "ANTHROPIC_API_KEY", "LANG"} {
+		if hasEnvKey(minimal, blocked) {
+			t.Fatalf("minimal env should not contain %s: %#v", blocked, minimal)
+		}
+	}
+	if envValue(minimal, "NEXUS_MODEL") != "claude-sonnet" || envValue(minimal, "NEXUS_ENTRYPOINT") != "sdk-go" {
+		t.Fatalf("minimal env missing explicit override or entrypoint: %#v", minimal)
+	}
+
+	none := buildEnvironmentForPlatformWithPolicy(
+		base,
+		map[string]string{"NEXUS_MODEL": "claude-sonnet"},
+		nil,
+		EnvInheritNone,
+		"",
+		ControlWireDialectNXS,
+		"linux",
+	)
+	if hasEnvKey(none, "PATH") || hasEnvKey(none, "HOME") {
+		t.Fatalf("EnvInheritNone should not inherit host vars: %#v", none)
+	}
+	if envValue(none, "NEXUS_MODEL") != "claude-sonnet" {
+		t.Fatalf("EnvInheritNone missing explicit override: %#v", none)
+	}
+
+	// Default 模式下 UnsetEnv 应真正删除继承变量，同时允许显式 override 重新写入。
+	unset := buildEnvironmentForPlatformWithPolicy(
+		base,
+		map[string]string{"DEBUG": "explicit"},
+		[]string{"NEXUS_AGENT_SDK_DEBUG", "DEBUG"},
+		EnvInheritDefault,
+		"",
+		ControlWireDialectNXS,
+		"linux",
+	)
+	if hasEnvKey(unset, "NEXUS_AGENT_SDK_DEBUG") {
+		t.Fatalf("UnsetEnv failed to delete NEXUS_AGENT_SDK_DEBUG: %#v", unset)
+	}
+	if envValue(unset, "DEBUG") != "explicit" {
+		t.Fatalf("explicit override should win over UnsetEnv: %#v", unset)
+	}
+
+	// Windows minimal 模式应保留 SystemRoot/ComSpec/PATHEXT/USERPROFILE 等必需变量，过滤无关壳层变量。
+	winMinimal := buildEnvironmentForPlatformWithPolicy(
+		[]string{
+			"SystemRoot=C:\\Windows",
+			"ComSpec=C:\\Windows\\System32\\cmd.exe",
+			"USERPROFILE=C:\\Users\\alice",
+			"CUSTOM_SHELL_NOISE=1",
+		},
+		nil,
+		nil,
+		EnvInheritMinimal,
+		"",
+		ControlWireDialectNXS,
+		"windows",
+	)
+	if got, count := foldedEnvValue(winMinimal, "SYSTEMROOT"); count != 1 || got != "C:\\Windows" {
+		t.Fatalf("Windows minimal missing SystemRoot: %#v", winMinimal)
+	}
+	if _, count := foldedEnvValue(winMinimal, "CUSTOM_SHELL_NOISE"); count != 0 {
+		t.Fatalf("Windows minimal leaked CUSTOM_SHELL_NOISE: %#v", winMinimal)
+	}
+}
+
+func TestRedactDiagnosticArgs(t *testing.T) {
+	args := []string{
+		"--output-format", "stream-json",
+		"--system-prompt", "secret system prompt",
+		"--settings={\"token\":\"secret\"}",
+		"--add-dir", "/Users/alice/private",
+		"--debug-file=/tmp/debug.log",
+		"--model", "claude-sonnet",
+	}
+	redacted := redactDiagnosticArgs(args)
+	joined := strings.Join(redacted, " ")
+	for _, forbidden := range []string{"secret system prompt", "token", "/Users/alice/private", "/tmp/debug.log"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("redactDiagnosticArgs leaked %q: %#v", forbidden, redacted)
+		}
+	}
+	if !strings.Contains(joined, "--model claude-sonnet") || !strings.Contains(joined, "--output-format stream-json") {
+		t.Fatalf("redactDiagnosticArgs stripped safe args: %#v", redacted)
+	}
+}
+
+func hasEnvKey(environment []string, key string) bool {
+	prefix := key + "="
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func envValue(environment []string, key string) string {
 	prefix := key + "="
 	for _, entry := range environment {

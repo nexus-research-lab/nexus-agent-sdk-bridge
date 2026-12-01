@@ -43,12 +43,14 @@ Hook 输入或 Provider payload 做全局 snake_case/camelCase 转换。
 阶段协商。原生 runtime 还可协商 `CapabilityMessageExecutionPolicy`，让宿主对单条消息
 执行 `tool_access=none`、`max_output_tokens` 与 `skip_auto_memory`，无需修改 Agent 的持久配置。
 
+原生 runtime 也可协商 `CapabilityRuntimeConfig`（`runtime_config_v1`），允许宿主通过 `initialize.runtime_config`（`Options.RuntimeConfig`）传递版本化的非敏感运行配置（模型元数据、上下文/缓存、记忆开关、指令/工具与单会话诊断），替代大量扁平环境变量；凭据与 OS/沙箱路径边界不进入 `runtime_config`。宿主可配合 `Options.EnvInheritance`（`EnvInheritMinimal` / `EnvInheritNone`）与 `Options.UnsetEnv` 隔离并显式移除继承环境变量，避免空字符串占位污染。
+
 `SetNextTurnContext` 会按优先级降序，再按名称、正文和 metadata 确定性排序内部
 上下文块。NXS 在持久化 user 消息前提取隐藏提醒，将它保留在当前模型历史中但不写入
 transcript。Claude Code 则通过原生 `UserPromptSubmit` hook 的 `additionalContext`
 生成 attachment。
 
-Capability 真相源位于 [`client/capability.go`](../client/capability.go)。不能用 Runtime
+Capability 真相源位于 [`client/state.go`](../client/state.go)。不能用 Runtime
 名称替代 capability 检查。
 
 ## Session 生命周期

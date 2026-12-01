@@ -42,12 +42,19 @@ func defaultInitializeTimeoutFromEnv() time.Duration {
 	return timeout
 }
 
-func diagnosticsToStderrEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(diagnosticsEnv))) {
+func lookupOptionEnv(env map[string]string, key string) string {
+	if value, ok := env[key]; ok {
+		return value
+	}
+	return os.Getenv(key)
+}
+
+func diagnosticsToStderrEnabled(env map[string]string) bool {
+	switch strings.ToLower(strings.TrimSpace(lookupOptionEnv(env, diagnosticsEnv))) {
 	case "1", "true", "yes", "on", "stderr", "terminal", "debug":
 		return true
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(debugEnv))) {
+	switch strings.ToLower(strings.TrimSpace(lookupOptionEnv(env, debugEnv))) {
 	case "1", "true", "yes", "on":
 		return true
 	default:
@@ -112,7 +119,7 @@ func (o Options) normalized() (Options, error) {
 	if result.Runtime.InitializeTimeout <= 0 {
 		result.Runtime.InitializeTimeout = defaultInitializeTimeoutFromEnv()
 	}
-	if result.Callbacks.Diagnostics == nil && diagnosticsToStderrEnabled() {
+	if result.Callbacks.Diagnostics == nil && diagnosticsToStderrEnabled(result.Env) {
 		result.Callbacks.Diagnostics = stderrDiagnosticHandler
 	}
 	if err := result.resolveRuntimeCommand(); err != nil {
@@ -183,6 +190,27 @@ func (o Options) normalized() (Options, error) {
 	result.Env = cloneStringMap(result.Env)
 	if result.Env == nil {
 		result.Env = map[string]string{}
+	}
+	switch EnvInheritance(strings.TrimSpace(string(result.EnvInheritance))) {
+	case EnvInheritDefault:
+		result.EnvInheritance = EnvInheritDefault
+	case EnvInheritMinimal:
+		result.EnvInheritance = EnvInheritMinimal
+	case EnvInheritNone:
+		result.EnvInheritance = EnvInheritNone
+	default:
+		return Options{}, fmt.Errorf("client: unsupported env inheritance mode %q", result.EnvInheritance)
+	}
+	result.UnsetEnv = normalizeEnvKeyList(result.UnsetEnv)
+	if result.RuntimeConfig != nil {
+		cfg := result.RuntimeConfig.Clone()
+		if cfg.Version == 0 {
+			cfg.Version = 1
+		}
+		if cfg.Version != 1 {
+			return Options{}, fmt.Errorf("client: unsupported runtime config version %d", cfg.Version)
+		}
+		result.RuntimeConfig = cfg
 	}
 	result.ExtraArgs = cloneStringMap(result.ExtraArgs)
 	if result.ExtraArgs == nil {
@@ -506,6 +534,9 @@ type resolvedOptions struct {
 	EnableFileCheckpointing         bool
 	DirectConnect                   *resolvedDirectConnectConfig
 	Env                             map[string]string
+	EnvInheritance                  EnvInheritance
+	UnsetEnv                        []string
+	RuntimeConfig                   *RuntimeConfig
 	ExtraArgs                       map[string]string
 	ExtraBoolArgs                   []string
 	IncludeHookEvents               bool
@@ -687,6 +718,9 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		EnableFileCheckpointing:         o.Runtime.EnableFileCheckpointing,
 		DirectConnect:                   directConnect,
 		Env:                             cloneStringMap(o.Env),
+		EnvInheritance:                  o.EnvInheritance,
+		UnsetEnv:                        append([]string(nil), o.UnsetEnv...),
+		RuntimeConfig:                   o.RuntimeConfig.Clone(),
 		ExtraArgs:                       cloneStringMap(o.ExtraArgs),
 		ExtraBoolArgs:                   append([]string(nil), o.ExtraBoolArgs...),
 		IncludeHookEvents:               o.Hooks.IncludeEvents,
@@ -700,4 +734,27 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		Debug:                           o.Runtime.Debug,
 		DebugFile:                       o.Runtime.DebugFile,
 	}, nil
+}
+
+func normalizeEnvKeyList(keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(keys))
+	result := make([]string, 0, len(keys))
+	for _, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		result = append(result, trimmed)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
