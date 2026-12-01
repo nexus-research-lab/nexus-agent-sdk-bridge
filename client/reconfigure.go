@@ -66,6 +66,14 @@ func restartReasonForReconfigure(currentOptions Options, nextOptions Options) (R
 	if !reflect.DeepEqual(currentOptions.Sandbox, nextOptions.Sandbox) {
 		return RestartReasonSandboxPolicyChanged, true
 	}
+	if !reflect.DeepEqual(currentOptions.RuntimeConfig, nextOptions.RuntimeConfig) {
+		return RestartReasonRuntimeConfigChanged, true
+	}
+	if currentOptions.EnvInheritance != nextOptions.EnvInheritance ||
+		!reflect.DeepEqual(currentOptions.UnsetEnv, nextOptions.UnsetEnv) ||
+		!reflect.DeepEqual(currentOptions.TraceContext, nextOptions.TraceContext) {
+		return RestartReasonProcessEnvChanged, true
+	}
 	if !stringMapsEqual(currentOptions.Env, nextOptions.Env) && normalizedRuntimeKind(nextOptions.Runtime.Kind) != RuntimeNXS {
 		return RestartReasonProcessEnvChanged, true
 	}

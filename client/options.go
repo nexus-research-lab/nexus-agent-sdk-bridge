@@ -430,8 +430,19 @@ type RuntimeOptions struct {
 	Effort                          EffortLevel
 	EnableFileCheckpointing         bool
 	InitializeTimeout               time.Duration
-	Debug                           bool
-	DebugFile                       string
+	// VerbatimPrompts 为所有出站 user 消息附加 client_composed=true，阻止 CLI 做 slash 命令分发或 @path 展开。
+	VerbatimPrompts bool
+	// RunEndCeiling 控制一次性 Query 在 result 到达但仍有后台任务/会话仍在运行时，关闭 stdin 前的最长等待上限；
+	// 零值使用默认有界上限（15s）。
+	RunEndCeiling time.Duration
+	Debug         bool
+	DebugFile     string
+}
+
+// TraceContext 表示跨进程传播的 W3C Trace Context（零外部依赖）。
+type TraceContext struct {
+	TraceParent string
+	TraceState  string
 }
 
 // MCPOptions 表示外部 MCP 配置与进程内 SDK MCP server。
@@ -515,6 +526,7 @@ type Options struct {
 	Env                    map[string]string
 	EnvInheritance         EnvInheritance
 	UnsetEnv               []string
+	TraceContext           *TraceContext
 	Executable             string
 	ExecutableArgs         []string
 	PathToExecutable       string

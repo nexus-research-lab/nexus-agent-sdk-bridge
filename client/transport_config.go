@@ -93,16 +93,16 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 
 	switch {
 	case strings.TrimSpace(o.SystemPromptFile) != "":
-		args = append(args, "--system-prompt-file", o.SystemPromptFile)
+		args = appendCLIFlagValue(args, "--system-prompt-file", o.SystemPromptFile)
 	case o.SystemPromptPreset != nil:
 		if o.SystemPromptPreset.Append != "" {
-			args = append(args, "--append-system-prompt", o.SystemPromptPreset.Append)
+			args = appendCLIFlagValue(args, "--append-system-prompt", o.SystemPromptPreset.Append)
 		}
 	default:
-		args = append(args, "--system-prompt", o.SystemPrompt)
+		args = appendCLIFlagValue(args, "--system-prompt", o.SystemPrompt)
 	}
 	if o.AppendSystemPrompt != "" {
-		args = append(args, "--append-system-prompt", o.AppendSystemPrompt)
+		args = appendCLIFlagValue(args, "--append-system-prompt", o.AppendSystemPrompt)
 	}
 
 	if o.Tools != nil {
@@ -123,19 +123,19 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(o.MaxBudgetUSD, 'f', -1, 64))
 	}
 	if o.Model != "" {
-		args = append(args, "--model", o.Model)
+		args = appendCLIFlagValue(args, "--model", o.Model)
 	}
 	if o.FallbackModel != "" {
-		args = append(args, "--fallback-model", o.FallbackModel)
+		args = appendCLIFlagValue(args, "--fallback-model", o.FallbackModel)
 	}
 	if len(o.Betas) > 0 {
 		args = append(args, "--betas", strings.Join(o.Betas, ","))
 	}
 	if o.PermissionPromptToolName != "" {
-		args = append(args, "--permission-prompt-tool", o.PermissionPromptToolName)
+		args = appendCLIFlagValue(args, "--permission-prompt-tool", o.PermissionPromptToolName)
 	}
 	if o.PermissionMode != "" {
-		args = append(args, "--permission-mode", string(o.PermissionMode))
+		args = appendCLIFlagValue(args, "--permission-mode", string(o.PermissionMode))
 	}
 	if o.AllowsDangerouslySkipPermissions() {
 		args = append(args, "--allow-dangerously-skip-permissions")
@@ -144,31 +144,31 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 		args = append(args, "--continue")
 	}
 	if o.Resume != "" {
-		args = append(args, "--resume", processResumeValue(o))
+		args = appendCLIFlagValue(args, "--resume", processResumeValue(o))
 	}
 	if o.SessionID != "" {
-		args = append(args, "--session-id", o.SessionID)
+		args = appendCLIFlagValue(args, "--session-id", o.SessionID)
 	}
 	if o.ResumeSessionAt != "" {
-		args = append(args, "--resume-session-at", o.ResumeSessionAt)
+		args = appendCLIFlagValue(args, "--resume-session-at", o.ResumeSessionAt)
 	}
 	if o.SessionTitle != "" {
-		args = append(args, "--name", o.SessionTitle)
+		args = appendCLIFlagValue(args, "--name", o.SessionTitle)
 	}
 	if o.Agent != "" {
-		args = append(args, "--agent", o.Agent)
+		args = appendCLIFlagValue(args, "--agent", o.Agent)
 	}
 	if settingsValue := buildProcessTransportSettingsValue(o); settingsValue != "" {
-		args = append(args, "--settings", settingsValue)
+		args = appendCLIFlagValue(args, "--settings", settingsValue)
 	}
 	if len(effectiveSettingSources) > 0 {
 		args = append(args, "--setting-sources", strings.Join(effectiveSettingSources, ","))
 	}
 	for _, directory := range o.AdditionalDirectories {
-		args = append(args, "--add-dir", directory)
+		args = appendCLIFlagValue(args, "--add-dir", directory)
 	}
 	if mcpConfigValue := buildProcessTransportMCPConfigValue(o); mcpConfigValue != "" {
-		args = append(args, "--mcp-config", mcpConfigValue)
+		args = appendCLIFlagValue(args, "--mcp-config", mcpConfigValue)
 	}
 	if o.TaskBudget != nil && o.TaskBudget.Total > 0 {
 		args = append(args, "--task-budget", strconv.Itoa(o.TaskBudget.Total))
@@ -189,10 +189,10 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 		args = append(args, "--max-thinking-tokens", strconv.Itoa(o.MaxThinkingTokens))
 	}
 	if o.Effort != "" {
-		args = append(args, "--effort", o.Effort)
+		args = appendCLIFlagValue(args, "--effort", o.Effort)
 	}
 	if schema := o.OutputSchema(); len(schema) > 0 {
-		args = append(args, "--json-schema", mustJSONString(schema))
+		args = appendCLIFlagValue(args, "--json-schema", mustJSONString(schema))
 	}
 	if o.PersistSession != nil && !*o.PersistSession {
 		args = append(args, "--no-session-persistence")
@@ -216,7 +216,7 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 		args = append(args, "--debug")
 	}
 	if o.DebugFile != "" {
-		args = append(args, "--debug-file", o.DebugFile)
+		args = appendCLIFlagValue(args, "--debug-file", o.DebugFile)
 	}
 
 	boolArgKeys := append([]string(nil), o.ExtraBoolArgs...)
@@ -231,10 +231,19 @@ func buildProcessTransportArgs(o resolvedOptions) []string {
 	}
 	sort.Strings(extraArgKeys)
 	for _, key := range extraArgKeys {
-		args = append(args, "--"+key, o.ExtraArgs[key])
+		args = appendCLIFlagValue(args, "--"+key, o.ExtraArgs[key])
 	}
 
 	return args
+}
+
+// appendCLIFlagValue 在值以 "-" 开头时改用 "--flag=value" 形式绑定，
+// 防止带可选参数的 CLI flag（如 --resume）把 "-" 开头的值误判为独立 flag。
+func appendCLIFlagValue(args []string, flag string, value string) []string {
+	if strings.HasPrefix(value, "-") {
+		return append(args, flag+"="+value)
+	}
+	return append(args, flag, value)
 }
 
 func processResumeValue(o resolvedOptions) string {
@@ -483,6 +492,14 @@ func buildProcessTransportEnv(o resolvedOptions) map[string]string {
 	}
 	if o.OAuthTokenHandler != nil {
 		processEnv[processOAuthRefreshEnv] = "1"
+	}
+	if o.TraceContext != nil {
+		if o.TraceContext.TraceParent != "" {
+			processEnv["TRACEPARENT"] = o.TraceContext.TraceParent
+		}
+		if o.TraceContext.TraceState != "" {
+			processEnv["TRACESTATE"] = o.TraceContext.TraceState
+		}
 	}
 	return processEnv
 }

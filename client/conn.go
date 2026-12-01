@@ -72,6 +72,18 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 		break
 	}
 
+	if handler := normalizedOptions.Callbacks.Diagnostics; handler != nil {
+		if shadowed := ShadowedPermissionTools(normalizedOptions); len(shadowed) > 0 {
+			handler(DiagnosticEvent{
+				Component: "bridge.client",
+				Event:     "permission_handler_shadowed",
+				Attributes: map[string]any{
+					"shadowed_tools": shadowed,
+				},
+			})
+		}
+	}
+
 	if err := activeTransport.Start(ctx); err != nil {
 		startupErr := c.runtimeStartupError(activeTransport, classifyTransportStartError(normalizedOptions, err))
 		c.finishReadLoop(activeStreams)
@@ -405,6 +417,9 @@ func (c *sessionCore) SendMessageWithOptions(ctx context.Context, message protoc
 	if message == nil {
 		return nil
 	}
+	if c.optionsSnapshot().Runtime.VerbatimPrompts {
+		options.ClientComposed = true
+	}
 	return c.SendRawMessage(ctx, protocol.EncodeOutboundMessageWithOptions(message, sessionID, options), sessionID)
 }
 
@@ -525,7 +540,7 @@ func (c *sessionCore) finishInputStream() {
 
 func (c *sessionCore) finishInputStreamFor(streams *sessionStreams, activeTransport Transport) {
 	select {
-	case <-streams.firstResult:
+	case <-streams.runEnded:
 	case <-streams.readDone:
 	}
 	if activeTransport != nil {
@@ -545,6 +560,9 @@ func (c *sessionCore) sendContentWithOptions(ctx context.Context, content any, p
 	}
 	if !c.isConnected() {
 		return ErrNotConnected
+	}
+	if c.optionsSnapshot().Runtime.VerbatimPrompts {
+		options.ClientComposed = true
 	}
 
 	effectiveSessionID := sessionID
@@ -690,6 +708,7 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 			if message.Type == protocol.MessageTypeResult {
 				streams.signalFirstResult()
 			}
+			streams.observeRunLifecycleMessage(message, c.optionsSnapshot().Runtime.RunEndCeiling)
 			c.emitStreamDiagnostic(streamStop)
 			if !c.emitMessageFor(streams, message) {
 				return
@@ -700,6 +719,7 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 
 func (c *sessionCore) finishReadLoop(streams *sessionStreams) {
 	// 先取消在途回调并唤醒所有等待中的 control 请求，再关闭通道释放本代次。
+	streams.stopRunEndTimer()
 	c.inflightRequests.cancelAll()
 	c.failPendingRequests(joinErrors(c.getReadError(), ErrNotConnected))
 	// connected=false 与 readDone 关闭必须作为一个原子状态对外可见，否则新一代
@@ -802,6 +822,8 @@ func (c *sessionCore) trackLastErrorResult(message protocol.ReceivedMessage) {
 	c.lifecycle.setLastErrorResult("")
 }
 
+// resultErrorText 按 errors -> result 正文 -> 非 "success" 的 subtype -> "unknown error" 顺序提取错误摘要，
+// 避免 API 错误在 subtype="success", is_error=true 时退化成自相矛盾的 "success"。
 func resultErrorText(result *protocol.ResultMessage) string {
 	if result == nil {
 		return "unknown error"
@@ -817,8 +839,11 @@ func resultErrorText(result *protocol.ResultMessage) string {
 			return strings.Join(parts, "; ")
 		}
 	}
-	if text := strings.TrimSpace(result.Subtype); text != "" {
+	if text := strings.TrimSpace(result.Result); text != "" {
 		return text
+	}
+	if subtype := strings.TrimSpace(result.Subtype); subtype != "" && !strings.EqualFold(subtype, "success") {
+		return subtype
 	}
 	return "unknown error"
 }

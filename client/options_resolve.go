@@ -202,6 +202,14 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, fmt.Errorf("client: unsupported env inheritance mode %q", result.EnvInheritance)
 	}
 	result.UnsetEnv = normalizeEnvKeyList(result.UnsetEnv)
+	traceContext, err := normalizeTraceContext(result.TraceContext)
+	if err != nil {
+		return Options{}, err
+	}
+	result.TraceContext = traceContext
+	if result.Runtime.RunEndCeiling < 0 {
+		return Options{}, fmt.Errorf("client: run end ceiling cannot be negative")
+	}
 	if result.RuntimeConfig != nil {
 		cfg := result.RuntimeConfig.Clone()
 		if cfg.Version == 0 {
@@ -215,6 +223,16 @@ func (o Options) normalized() (Options, error) {
 	result.ExtraArgs = cloneStringMap(result.ExtraArgs)
 	if result.ExtraArgs == nil {
 		result.ExtraArgs = map[string]string{}
+	}
+	for key := range result.ExtraArgs {
+		if err := validateExtraFlagName(key); err != nil {
+			return Options{}, err
+		}
+	}
+	for _, key := range result.ExtraBoolArgs {
+		if err := validateExtraFlagName(key); err != nil {
+			return Options{}, err
+		}
 	}
 	result.MCP.Servers = cloneMCPServerConfigs(result.MCP.Servers)
 	if result.MCP.Servers == nil {
@@ -536,6 +554,7 @@ type resolvedOptions struct {
 	Env                             map[string]string
 	EnvInheritance                  EnvInheritance
 	UnsetEnv                        []string
+	TraceContext                    *TraceContext
 	RuntimeConfig                   *RuntimeConfig
 	ExtraArgs                       map[string]string
 	ExtraBoolArgs                   []string
@@ -720,6 +739,7 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		Env:                             cloneStringMap(o.Env),
 		EnvInheritance:                  o.EnvInheritance,
 		UnsetEnv:                        append([]string(nil), o.UnsetEnv...),
+		TraceContext:                    cloneTraceContext(o.TraceContext),
 		RuntimeConfig:                   o.RuntimeConfig.Clone(),
 		ExtraArgs:                       cloneStringMap(o.ExtraArgs),
 		ExtraBoolArgs:                   append([]string(nil), o.ExtraBoolArgs...),
