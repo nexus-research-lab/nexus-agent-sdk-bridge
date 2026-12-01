@@ -7,11 +7,6 @@ All notable changes to this project are documented in this file.
 ### Added
 
 - Add `SessionControl.SetEffort(ctx, EffortLevel)` and `client.ParseEffortLevel` along with `protocol.ControlRequest.Effort` (`*string`) so hosts can change or reset (`""`) session-level reasoning effort mid-session via `set_effort`, persist the updated level into session options for reconnects, and surface errors cleanly when a runtime does not support `set_effort`.
-
-## [0.4.0] - 2026-12-01
-
-### Added
-
 - Add running input: with `client.CapabilityRunningInput` (`running_input_v1`) negotiated, `Session.SendRunningInput` sends a `user` message with an `input_id` to the running turn without starting a new one. The runtime adds it before the next model request and acknowledges it with the new `system/input_consumed` message (`SystemMessage.InputConsumed`). Input not acknowledged before the turn's result was not consumed and is discarded by the runtime; the host keeps it for redelivery. nxs is offered the capability during initialization; Claude Code does not advertise it.
 - Add first-class child-process environment isolation (`Options.EnvInheritance` with `EnvInheritDefault` / `EnvInheritMinimal` / `EnvInheritNone` and `Options.UnsetEnv` via `WithEnvInheritance` / `WithUnsetEnv` / `AddUnsetEnv`) and structured `initialize` configuration (`client.CapabilityRuntimeConfig` / `runtime_config_v1` with `Options.RuntimeConfig` / `WithRuntimeConfig`). Both are reflected in `OptionsFingerprint` (`ProcessEnv`, `RestartSensitive`, `Launch`) and `RuntimeLaunchSnapshot` (`EnvInheritance`, `EmptyEnvKeys`, `UnsetEnvKeys`).
 
