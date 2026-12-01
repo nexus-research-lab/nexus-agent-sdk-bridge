@@ -146,6 +146,32 @@ func (c *sessionCore) setMaxThinkingTokens(ctx context.Context, maxThinkingToken
 	return err
 }
 
+// setEffort 修改会话级推理强度，下一次模型请求生效；空串回到模型默认值。
+func (c *sessionCore) setEffort(ctx context.Context, effort EffortLevel) error {
+	if !c.isConnected() {
+		return ErrNotConnected
+	}
+	level, err := ParseEffortLevel(string(effort))
+	if err != nil {
+		return err
+	}
+	value := string(level)
+	_, err = c.sendControlRequest(
+		ctx,
+		protocol.ControlRequest{
+			Subtype: "set_effort",
+			Effort:  &value,
+		},
+		c.optionsSnapshot().Runtime.InitializeTimeout,
+	)
+	if err == nil {
+		c.updateOptions(func(o *Options) {
+			o.Runtime.Effort = level
+		})
+	}
+	return err
+}
+
 func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[string]string) error {
 	if !c.isConnected() {
 		return ErrNotConnected

@@ -24,7 +24,7 @@ type Definition struct {
 	Memory                             string          `json:"memory,omitempty"`
 	Isolation                          string          `json:"isolation,omitempty"`
 	OmitAgentMd                        bool            `json:"-"`
-	Effort                             any             `json:"effort,omitempty"`
+	Effort                             any             `json:"effort,omitempty"` // 通常传 client.EffortLevel；保留 any 以透传扩展形态（如数字）。
 	PermissionMode                     permission.Mode `json:"permissionMode,omitempty"`
 }
 

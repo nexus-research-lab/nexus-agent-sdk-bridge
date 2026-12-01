@@ -859,6 +859,112 @@ func TestClearNextTurnContextKeepsAtomicUserInputUntouched(t *testing.T) {
 	}
 }
 
+func TestSessionControlSetEffortSendsControlRequestAndUpdatesOptions(t *testing.T) {
+	transport := newScriptedTransport()
+	session := &Session{
+		core: newSessionCoreWithTransport(
+			Options{
+				Transport: transport,
+				Runtime:   RuntimeOptions{InitializeTimeout: time.Second, Effort: EffortLevelLow},
+			},
+			transport,
+		),
+	}
+
+	connectDone := make(chan error, 1)
+	go func() {
+		connectDone <- session.core.Connect(context.Background())
+	}()
+	assertInitializeRequest(t, receiveWrite(t, transport))
+	transport.pushRead(successfulInitializeResponse(map[string]any{"session_id": "session-1"}))
+	if err := receiveDone(t, connectDone); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer func() {
+		_ = session.Close(context.Background())
+	}()
+
+	// 1. 设置具体强度（带大小写与空白）：规范化后下发并写回 options。
+	setDone := make(chan error, 1)
+	go func() {
+		setDone <- session.Control().SetEffort(context.Background(), EffortLevel(" XHigh "))
+	}()
+	written := receiveWrite(t, transport)
+	request := written["request"].(map[string]any)
+	if request["subtype"] != "set_effort" || request["effort"] != "xhigh" {
+		t.Fatalf("set_effort payload = %#v, want subtype=set_effort effort=xhigh", request)
+	}
+	transport.pushRead(successfulControlResponse(written["request_id"].(string), map[string]any{"effort": "xhigh"}))
+	if err := receiveDone(t, setDone); err != nil {
+		t.Fatalf("SetEffort(XHigh) error = %v", err)
+	}
+	if got := session.core.optionsSnapshot().Runtime.Effort; got != EffortLevelXHigh {
+		t.Fatalf("options.Runtime.Effort = %q, want %q", got, EffortLevelXHigh)
+	}
+
+	// 2. 空串恢复默认：wire 必须显式包含 "effort": ""，且 options 同步清空。
+	resetDone := make(chan error, 1)
+	go func() {
+		resetDone <- session.Control().SetEffort(context.Background(), "")
+	}()
+	written = receiveWrite(t, transport)
+	request = written["request"].(map[string]any)
+	effortVal, hasEffort := request["effort"]
+	if request["subtype"] != "set_effort" || !hasEffort || effortVal != "" {
+		t.Fatalf("reset set_effort payload = %#v, want explicit empty effort", request)
+	}
+	transport.pushRead(successfulControlResponse(written["request_id"].(string), map[string]any{"effort": nil}))
+	if err := receiveDone(t, resetDone); err != nil {
+		t.Fatalf("SetEffort(\"\") error = %v", err)
+	}
+	if got := session.core.optionsSnapshot().Runtime.Effort; got != "" {
+		t.Fatalf("options.Runtime.Effort = %q, want empty", got)
+	}
+
+	// 3. 非法取值在发送前被本地拒绝，不触达 runtime，也不改写 options。
+	session.core.updateOptions(func(o *Options) { o.Runtime.Effort = EffortLevelMedium })
+	if err := session.Control().SetEffort(context.Background(), EffortLevel("extreme")); err == nil || !strings.Contains(err.Error(), "unsupported effort level") {
+		t.Fatalf("SetEffort(extreme) error = %v, want unsupported effort level", err)
+	}
+	select {
+	case unexpected := <-transport.writes:
+		t.Fatalf("invalid SetEffort should not write control request: %#v", unexpected)
+	default:
+	}
+	if got := session.core.optionsSnapshot().Runtime.Effort; got != EffortLevelMedium {
+		t.Fatalf("options.Runtime.Effort mutated on invalid input: %q", got)
+	}
+
+	// 4. 运行时不支持 set_effort 时返回错误，不吞错且不改写 options。
+	errDone := make(chan error, 1)
+	go func() {
+		errDone <- session.Control().SetEffort(context.Background(), EffortLevelMax)
+	}()
+	written = receiveWrite(t, transport)
+	transport.pushRead(map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "error",
+			"request_id": written["request_id"].(string),
+			"error":      "unsupported control request subtype: set_effort",
+		},
+	})
+	err := receiveDone(t, errDone)
+	if err == nil || !strings.Contains(err.Error(), "unsupported control request subtype: set_effort") {
+		t.Fatalf("SetEffort unsupported error = %v, want runtime error propagated", err)
+	}
+	if got := session.core.optionsSnapshot().Runtime.Effort; got != EffortLevelMedium {
+		t.Fatalf("options.Runtime.Effort mutated on runtime error: %q, want %q", got, EffortLevelMedium)
+	}
+}
+
+func TestSessionControlSetEffortRequiresConnection(t *testing.T) {
+	session := &Session{core: newSessionCore(Options{})}
+	if err := session.Control().SetEffort(context.Background(), EffortLevelHigh); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("SetEffort() error = %v, want ErrNotConnected", err)
+	}
+}
+
 type capturingTransport struct {
 	writes []map[string]any
 }

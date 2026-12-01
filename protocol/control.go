@@ -161,6 +161,7 @@ type ControlRequest struct {
 	CallbackID                string                 `json:"callback_id,omitempty"`
 	Model                     string                 `json:"model,omitempty"`
 	MaxThinkingTokens         *int                   `json:"max_thinking_tokens,omitempty"`
+	Effort                    *string                `json:"effort,omitempty"`
 	UserMessageID             string                 `json:"user_message_id,omitempty"`
 	MessageUUID               string                 `json:"message_uuid,omitempty"`
 	MessageUUIDs              []string               `json:"message_uuids,omitempty"`

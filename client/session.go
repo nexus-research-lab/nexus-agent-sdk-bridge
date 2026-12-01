@@ -362,6 +362,15 @@ func (c *SessionControl) SetMaxThinkingTokens(ctx context.Context, maxThinkingTo
 	return core.setMaxThinkingTokens(ctx, maxThinkingTokens)
 }
 
+// SetEffort 修改会话级推理强度；空串回到模型默认值。
+func (c *SessionControl) SetEffort(ctx context.Context, effort EffortLevel) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.setEffort(ctx, effort)
+}
+
 // UpdateEnvironment 热更新 nxs 的运行环境，并让后续轮次立即使用新配置。
 func (c *SessionControl) UpdateEnvironment(ctx context.Context, env map[string]string) error {
 	core, err := c.activeCore()
