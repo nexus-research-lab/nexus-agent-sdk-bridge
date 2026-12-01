@@ -11,27 +11,11 @@ Host application -> nexus-agent-sdk-bridge -> runtime process
 
 The bridge starts or connects to a runtime, streams typed messages, and exposes
 runtime controls. It does not implement the agent loop or include a model
-runtime.
-
-Optional capabilities — including subagent control, nxs sandbox contracts
-(`SandboxSettings.RequireSandbox`, granular `Require*` scopes, and `Resources`),
-and Claude Code restricted launch (`RequireClaudeRestricted`) — are negotiated
-explicitly during `initialize` before tasks are sent. See the
-[runtime contract](docs/runtime-contract.md) for capability scopes and runtime
-differences.
-
-## Requirements
-
-- Go 1.24 or later
-- One runtime:
-  - Claude Code installed separately, or
-  - an `nxs` executable supplied by an official Nexus distribution or another
-    authorized source
-
-The native `nxs` runtime is closed source and is not included, downloaded, or
-built by this repository.
+runtime (the native `nxs` runtime is closed source and supplied separately).
 
 ## Install
+
+Requires Go 1.24+ and a local runtime (`nxs` or Claude Code).
 
 ```bash
 go get github.com/nexus-research-lab/nexus-agent-sdk-bridge@latest
@@ -41,15 +25,14 @@ go get github.com/nexus-research-lab/nexus-agent-sdk-bridge@latest
 
 | Runtime | Configuration |
 | --- | --- |
+| Native `nxs` (default) | `NEXUS_NXS_COMMAND_PATH=/path/to/nxs` or `WithCLIPath(...)` |
 | Claude Code | `client.NewOptions().WithRuntime(client.RuntimeClaude)` |
-| Native `nxs` | `NEXUS_NXS_COMMAND_PATH=/path/to/nxs` or `WithCLIPath(...)` |
 | Direct connect | `WithDirectConnect(...)` |
 | Host-managed transport | `WithTransport(...)` |
 
-`nxs` is the default runtime kind, so standalone programs must provide its
-command path. Claude Code is always an explicit compatibility runtime.
+## Quick start
 
-## Quick start with Claude Code
+One-shot prompt:
 
 ```go
 package main
@@ -80,11 +63,7 @@ func main() {
 }
 ```
 
-Claude Code discovery uses a native executable when available and safe
-platform-specific wrappers otherwise. Set `NEXUS_CLAUDE_COMMAND_PATH` or
-`WithCLIPath` to bypass discovery.
-
-## Persistent sessions
+Persistent session:
 
 ```go
 session, err := client.NewSession(ctx, options)
@@ -98,67 +77,17 @@ if err != nil {
 	return err
 }
 
-result, err := stream.Result(ctx)
+result, err := stream.Result(ctx) // or iterate with stream.Recv(ctx)
 if err != nil {
 	return err
 }
 fmt.Println(result.Result)
 ```
 
-Use `stream.Recv` for incremental messages. Before exposing optional controls,
-check `session.Supports(capability)` rather than branching on a runtime name.
-When `client.CapabilityMessageExecutionPolicy` is negotiated, hosts may use
-`OutboundMessageOptions.ToolAccess = "none"`, `MaxOutputTokens`, and
-`SkipAutoMemory` to restrict one turn; unsupported runtimes must be rejected
-rather than treated as safely restricted.
-When `client.CapabilityRunningInput` is negotiated,
-`Session.SendRunningInput` hands input to the running turn; the runtime
-acknowledges it with `system/input_consumed` before the next model request,
-and input without an acknowledgement by the turn's result was not consumed.
-`Session.Control().SetNextTurnContext` accepts internal context blocks. The
-bridge orders and binds them to the next user message. NXS retains the reminder
-in live model history without writing it to the transcript. Claude Code's public
-stdin schema has no attachment input, so the bridge returns it as native
-`UserPromptSubmit` hook `additionalContext`; Claude Code creates the attachment.
-`OutboundMessageOptions.MessageUUID` lets a host assign the transcript identity
-needed to remove an uncommitted turn and its emitted messages with
-`Session.Control().RemoveMessages`.
-Use `client.ForkSession(ctx, sourceSessionID, completedMessageID, options)` to
-start an independent session at an exact completed message boundary. Both
-`nxs` and Claude Code advertise `client.CapabilitySessionFork`.
-Hosts that run the child under another OS identity can use
-`WithProcessSignalHandler` as the trusted, PID-validating boundary for
-interrupt, shutdown, and descendant cleanup.
-`Session.Close` waits for exit and cleanup; confirmed nonzero exit codes and prior
-read errors remain available through `Wait` without making cleanup fail.
-Custom transport errors and nonzero cleanup helpers still fail session cleanup.
-`client.ProcessCleanupError` preserves cleanup failures through `Wait` and repeated
-`Close`, including forced termination. The built-in Unix sweep covers visible
-members of the original session. Windows runtimes and CLI probes start suspended
-and resume only after joining a per-runtime kill-on-close Job Object. Native tests
-cover immediate descendants, cancellation with inherited pipes and host termination
-after admission. A host crash before Job assignment can still leave a suspended
-process; atomic creation and durable resource recovery still require host/platform
-evidence. See [lifecycle limits](docs/runtime-contract.md#session-lifecycle).
-
-The explicit `supervision` package and `client.Options.ProcessSupervision` let
-trusted hosts run macOS runtimes and CLI probes through the source-buildable
-`cmd/nexus-runtime-bootstrap` helper with durable intent, protected job
-publication, kernel audit-identity registration, once-only release, kqueue root
-observation, exact coalition retirement, and `supervision.Recover` for
-post-crash cleanup. Control sockets bind and connect relative to the
-host-provided directory handle on a dedicated native thread so long state-root
-paths do not require short aliases or shared temporary directories. This opt-in
-path requires local same-user process transport and does not change the default
-transport, grant sandbox permissions, or provide product packaging by itself.
-See [explicit macOS host supervision](docs/runtime-contract.md#explicit-macos-host-supervision).
-
-## Documentation
-
-- [Documentation index](./docs/README.md)
-- [Runtime contract](./docs/runtime-contract.md)
-- [Go package reference](https://pkg.go.dev/github.com/nexus-research-lab/nexus-agent-sdk-bridge)
-- [Changelog](./CHANGELOG.md)
+Check `session.Supports(capability)` before invoking optional runtime controls
+instead of branching on runtime names. See the [runtime contract](./docs/runtime-contract.md)
+for capability negotiation, sandbox contracts, lifecycle semantics, and macOS
+host supervision.
 
 ## Public packages
 
@@ -167,15 +96,21 @@ See [explicit macOS host supervision](docs/runtime-contract.md#explicit-macos-ho
 | `client` | Queries, sessions, options, transport selection, capabilities, and runtime control |
 | `protocol` | Streamed messages, content blocks, lifecycle events, and control wire types |
 | `supervision` | Explicit macOS supervised launches and recovery with durable host callbacks |
-| `agent` | Sole public source of subagent configuration types |
+| `agent` | Subagent configuration types |
 | `hook` | Runtime hook events, matchers, and callbacks |
 | `permission` | Permission modes, requests, and decisions |
 | `mcp` | MCP configuration and status types |
 | `tools` | Go-native MCP tool and result helpers |
 | `runtimes/nxs` | Native runtime path inspection and bounded local sandbox diagnostics |
 
-Packages under `internal/` are implementation details and are not supported
-imports.
+Packages under `internal/` are implementation details and not supported imports.
+
+## Documentation
+
+- [Documentation index](./docs/README.md)
+- [Runtime contract](./docs/runtime-contract.md)
+- [Go package reference](https://pkg.go.dev/github.com/nexus-research-lab/nexus-agent-sdk-bridge)
+- [Changelog](./CHANGELOG.md)
 
 ## Development
 
