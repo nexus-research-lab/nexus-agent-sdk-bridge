@@ -59,6 +59,28 @@ type hostCommandRunOptions struct {
 	WorkingDirectory string
 }
 
+const (
+	maxHostCommandStdoutBytes = 4 << 20
+	maxHostCommandStderrBytes = 256 << 10
+)
+
+type limitedCommandBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *limitedCommandBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.Len()
+	if remaining <= 0 {
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		_, _ = b.Buffer.Write(p[:remaining])
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
+}
+
 func runHostCommandTool(ctx context.Context, options hostCommandRunOptions) (Result, error) {
 	if options.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -80,8 +102,8 @@ func runHostCommandTool(ctx context.Context, options hostCommandRunOptions) (Res
 		}
 	}
 	cmd.Stdin = bytes.NewReader(payload)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
+	stdout := limitedCommandBuffer{limit: maxHostCommandStdoutBytes}
+	stderr := limitedCommandBuffer{limit: maxHostCommandStderrBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

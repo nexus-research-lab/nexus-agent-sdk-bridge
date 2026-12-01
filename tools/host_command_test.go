@@ -215,6 +215,25 @@ wait
 	}
 }
 
+func TestLimitedCommandBufferCapsOutput(t *testing.T) {
+	buf := limitedCommandBuffer{limit: 16}
+	n, err := buf.Write([]byte("0123456789"))
+	if err != nil || n != 10 {
+		t.Fatalf("first Write = (%d, %v), want (10, nil)", n, err)
+	}
+	n, err = buf.Write([]byte("abcdefghijkl"))
+	if err != nil || n != 12 {
+		t.Fatalf("second Write = (%d, %v), want (12, nil)", n, err)
+	}
+	n, err = buf.Write([]byte("overflow"))
+	if err != nil || n != 8 {
+		t.Fatalf("third Write = (%d, %v), want (8, nil)", n, err)
+	}
+	if got := buf.String(); got != "0123456789abcdef" {
+		t.Fatalf("buf.String() = %q, want 16-byte prefix", got)
+	}
+}
+
 func writeHostCommandScript(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "host-tool.sh")

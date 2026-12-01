@@ -1450,14 +1450,15 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 		}
 	case MessageTypeAssistant:
 		apiError := jsonvalue.StringValue(payload["api_error"])
-		errorStatus := jsonvalue.FirstNonNilIntPointer(payload["error_status"], payload["status"], jsonvalue.MapValue(payload["error"])["status"])
+		errorMap := jsonvalue.MapValue(payload["error"])
+		errorStatus := jsonvalue.FirstNonNilIntPointer(payload["error_status"], payload["status"], errorMap["status"])
 		rawError := jsonvalue.FirstNonEmptyString(
 			payload["error"],
 			payload["error_type"],
 			payload["category"],
 			apiError,
-			jsonvalue.MapValue(payload["error"])["type"],
-			jsonvalue.MapValue(payload["error"])["message"],
+			errorMap["type"],
+			errorMap["message"],
 		)
 		message.Assistant = &AssistantMessage{
 			Message:         decodeConversationEnvelope(payload["message"]),
@@ -1550,6 +1551,10 @@ func decodeAttachmentMessage(payload map[string]any) *AttachmentMessage {
 	if len(attachmentPayload) == 0 {
 		attachmentPayload = payload
 	}
+	origin := map[string]any{}
+	if originMap, ok := jsonvalue.AnyMap(attachmentPayload["origin"]); ok && len(originMap) > 0 {
+		origin = originMap
+	}
 	return &AttachmentMessage{
 		Type:        jsonvalue.StringValue(attachmentPayload["type"]),
 		Content:     attachmentPayload["content"],
@@ -1570,8 +1575,8 @@ func decodeAttachmentMessage(payload map[string]any) *AttachmentMessage {
 		TurnCount:   jsonvalue.IntValue(attachmentPayload["turn_count"]),
 		MaxTurns:    jsonvalue.IntValue(attachmentPayload["max_turns"]),
 		IsMeta:      jsonvalue.BoolValue(attachmentPayload["is_meta"]),
-		Origin:      jsonvalue.CloneMapOrEmpty(jsonvalue.MapValue(attachmentPayload["origin"])),
-		Additional:  jsonvalue.CloneMapOrEmpty(attachmentPayload),
+		Origin:      origin,
+		Additional:  attachmentPayload,
 	}
 }
 
@@ -1610,24 +1615,25 @@ func decodeContentBlocks(raw any) []ContentBlock {
 			continue
 		}
 
+		// 各 ContentBlock.RawPayload() 读取时已做防御性拷贝；解码期直接引用只读 payload 避免大块双倍深拷贝。
 		switch ContentBlockType(jsonvalue.StringValue(payload["type"])) {
 		case ContentBlockTypeText:
 			blocks = append(blocks, TextBlock{
 				Text: jsonvalue.StringValue(payload["text"]),
-				raw:  jsonvalue.CloneMapOrEmpty(payload),
+				raw:  payload,
 			})
 		case ContentBlockTypeImage:
 			blocks = append(blocks, ImageBlock{
 				Data:     jsonvalue.StringValue(payload["data"]),
 				MIMEType: jsonvalue.StringValue(payload["mime_type"]),
-				raw:      jsonvalue.CloneMapOrEmpty(payload),
+				raw:      payload,
 			})
 		case ContentBlockTypeDocument:
 			blocks = append(blocks, DocumentBlock{
 				MIMEType: jsonvalue.StringValue(payload["mime_type"]),
 				Source:   rawJSONValue(payload["source"]),
 				Title:    jsonvalue.StringValue(payload["title"]),
-				raw:      jsonvalue.CloneMapOrEmpty(payload),
+				raw:      payload,
 			})
 		case ContentBlockTypeSearchResult:
 			blocks = append(blocks, SearchResultBlock{
@@ -1636,27 +1642,27 @@ func decodeContentBlocks(raw any) []ContentBlock {
 				Title:   jsonvalue.StringValue(payload["title"]),
 				URL:     jsonvalue.StringValue(payload["url"]),
 				Snippet: jsonvalue.StringValue(payload["snippet"]),
-				raw:     jsonvalue.CloneMapOrEmpty(payload),
+				raw:     payload,
 			})
 		case ContentBlockTypeResourceLink:
 			blocks = append(blocks, ResourceLinkBlock{
 				Description: jsonvalue.StringValue(payload["description"]),
 				Name:        jsonvalue.StringValue(payload["name"]),
 				URI:         jsonvalue.StringValue(payload["uri"]),
-				raw:         jsonvalue.CloneMapOrEmpty(payload),
+				raw:         payload,
 			})
 		case ContentBlockTypeThinking:
 			blocks = append(blocks, ThinkingBlock{
 				Thinking:  jsonvalue.StringValue(payload["thinking"]),
 				Signature: jsonvalue.StringValue(payload["signature"]),
-				raw:       jsonvalue.CloneMapOrEmpty(payload),
+				raw:       payload,
 			})
 		case ContentBlockTypeToolUse:
 			blocks = append(blocks, ToolUseBlock{
 				ID:    jsonvalue.StringValue(payload["id"]),
 				Name:  jsonvalue.StringValue(payload["name"]),
 				Input: rawJSONValue(payload["input"]),
-				raw:   jsonvalue.CloneMapOrEmpty(payload),
+				raw:   payload,
 			})
 		case ContentBlockTypeToolResult:
 			blocks = append(blocks, ToolResultBlock{
@@ -1665,12 +1671,12 @@ func decodeContentBlocks(raw any) []ContentBlock {
 				IsError:   jsonvalue.BoolValue(payload["is_error"]),
 				ErrorCode: jsonvalue.StringValue(payload["error_code"]),
 				MimeType:  jsonvalue.StringValue(payload["mime_type"]),
-				raw:       jsonvalue.CloneMapOrEmpty(payload),
+				raw:       payload,
 			})
 		default:
 			blocks = append(blocks, UnknownBlock{
 				BlockType: ContentBlockType(jsonvalue.StringValue(payload["type"])),
-				raw:       jsonvalue.CloneMapOrEmpty(payload),
+				raw:       payload,
 			})
 		}
 	}

@@ -131,3 +131,48 @@ func TestBuildProcessTransportEnvUnifiesClaudeAndNexusConfigRoot(t *testing.T) {
 		t.Fatalf("%s = %q, want /tmp/from-claude", processConfigDirEnv, processEnv[processConfigDirEnv])
 	}
 }
+
+func TestGetSessionMessagesStreamingPaginationAndFastLookup(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv(nexusConfigDirEnv, configDir)
+
+	projectDir := filepath.Join(configDir, "projects", encodeProjectDirectory(t.TempDir()))
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 规范文件名 <sessionID>.jsonl，验证直接文件名命中与 Offset/Limit 流式分页。
+	directPath := filepath.Join(projectDir, "sess-direct.jsonl")
+	if err := os.WriteFile(directPath, []byte(
+		`{"type":"user","uuid":"u1","sessionId":"sess-direct","message":{"role":"user","content":"m1"}}`+"\n"+
+			`{"type":"assistant","uuid":"a1","sessionId":"sess-direct","message":{"role":"assistant","content":"m2"}}`+"\n"+
+			`{"type":"user","uuid":"u2","sessionId":"sess-direct","message":{"role":"user","content":"m3"}}`+"\n"+
+			`{"type":"assistant","uuid":"a2","sessionId":"sess-direct","message":{"role":"assistant","content":"m4"}}`+"\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 非规范文件名回退路径（文件名不等于 sessionId）。
+	aliasPath := filepath.Join(projectDir, "legacy-file.jsonl")
+	if err := os.WriteFile(aliasPath, []byte(
+		`{"type":"user","uuid":"lu1","sessionId":"sess-legacy","message":{"role":"user","content":"legacy"}}`+"\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := GetSessionMessages("sess-direct", GetSessionMessagesOptions{Offset: 1, Limit: 2})
+	if err != nil {
+		t.Fatalf("GetSessionMessages(direct) error = %v", err)
+	}
+	if len(page) != 2 || page[0].UUID != "a1" || page[1].UUID != "u2" {
+		t.Fatalf("page = %#v, want [a1, u2]", page)
+	}
+
+	legacy, err := GetSessionMessages("sess-legacy", GetSessionMessagesOptions{})
+	if err != nil {
+		t.Fatalf("GetSessionMessages(legacy) error = %v", err)
+	}
+	if len(legacy) != 1 || legacy[0].UUID != "lu1" {
+		t.Fatalf("legacy = %#v, want [lu1]", legacy)
+	}
+}
