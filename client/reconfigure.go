@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpwire"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 )
 
 // Reconfigure 对运行中的会话应用可热更新配置；不可热更新时返回 ErrRestartRequired。
@@ -130,11 +130,11 @@ func environmentDelta(current map[string]string, next map[string]string) map[str
 
 // 本轮 handler 的身份变化只更新宿主注册表，不触发运行时重新配置。
 func (c *sessionCore) reconfigureMCPServers(ctx context.Context, current, next Options) error {
-	currentWire, _, err := mcpwire.SerializeServers(current.resolvedMCPServers())
+	currentWire, _, err := mcpbridge.SerializeServers(current.resolvedMCPServers())
 	if err != nil {
 		return err
 	}
-	nextWire, nextServers, err := mcpwire.SerializeServers(next.resolvedMCPServers())
+	nextWire, nextServers, err := mcpbridge.SerializeServers(next.resolvedMCPServers())
 	if err != nil {
 		return err
 	}

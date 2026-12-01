@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/processscope"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 )
 
 type Process struct {
@@ -20,8 +20,8 @@ type Process struct {
 	reserved   bool
 	submitted  bool
 	registered bool
-	scope      *processscope.Scope
-	monitor    *processscope.ExitMonitor
+	scope      *supervise.Scope
+	monitor    *supervise.ExitMonitor
 	streams    Streams
 	childFiles [3]*os.File
 	closeOnce  sync.Once
@@ -102,7 +102,7 @@ func (p *Process) cleanup(ctx context.Context) error {
 		observed, err := p.scope.Reap(ctx)
 		cleanupErr = errors.Join(cleanupErr, err)
 		if err == nil && p.registered {
-			boot, err := processscope.CurrentBootID()
+			boot, err := supervise.CurrentBootID()
 			cleanupErr = errors.Join(cleanupErr, err)
 			if err == nil {
 				proof = &Evidence{Registration: observed.Registration, Reason: observed.Reason, ObservedBootID: boot}

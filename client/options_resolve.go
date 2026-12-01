@@ -15,7 +15,7 @@ import (
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/agent"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpwire"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
@@ -250,7 +250,7 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, fmt.Errorf("client: executable requires path to Claude Code executable")
 	}
 	if len(result.MCP.Servers) > 0 {
-		if _, _, err := mcpwire.SerializeServers(result.MCP.Servers); err != nil {
+		if _, _, err := mcpbridge.SerializeServers(result.MCP.Servers); err != nil {
 			return Options{}, err
 		}
 	}
@@ -585,7 +585,7 @@ func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
 		return resolvedOptions{}, err
 	}
 	o = normalizedOptions
-	serializedServers, _, err := mcpwire.SerializeServers(o.resolvedMCPServers())
+	serializedServers, _, err := mcpbridge.SerializeServers(o.resolvedMCPServers())
 	if err != nil && strictMCP {
 		return resolvedOptions{}, err
 	}

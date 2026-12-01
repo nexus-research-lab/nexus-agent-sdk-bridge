@@ -1,6 +1,10 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+)
 
 func TestEncodeOutboundMessages(t *testing.T) {
 	message := NewUserBlocksMessage(
@@ -558,31 +562,167 @@ func TestParsePassiveSDKMessages(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseMessage() error = %v", err)
 			}
-			if message.Type != tt.want {
-				t.Fatalf("Type = %q, want %q", message.Type, tt.want)
-			}
-			if message.Type == MessageTypeUnknown {
-				t.Fatalf("message 被错误降级成 unknown: %+v", message)
+			if message.Type != tt.want || message.Raw["type"] == nil {
+				t.Fatalf("Type = %q Raw = %#v, want %q", message.Type, message.Raw, tt.want)
 			}
 		})
 	}
 }
 
-func TestParseKnownPassiveMessageKeepsRawPayload(t *testing.T) {
-	message, err := ParseMessage([]byte(`{
-		"type":"stream_request_start",
-		"session_id":"session-1"
-	}`))
+func decodeToolResultBlock(t testing.TB, content any) ToolResultBlock {
+	t.Helper()
+	block := map[string]any{"type": "tool_result", "tool_use_id": "t1"}
+	if content != nil {
+		block["content"] = content
+	}
+	message, err := DecodeMessage(map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": []any{block}},
+	})
 	if err != nil {
-		t.Fatalf("ParseMessage(stream_request_start) error = %v", err)
+		t.Fatal(err)
 	}
-	if message.Type != MessageTypeStreamRequestStart {
-		t.Fatalf("Type = %q, want stream_request_start", message.Type)
+	result, ok := AsToolResultBlock(message.User.Message.Content[0])
+	if !ok {
+		t.Fatalf("block = %#v, want tool_result", message.User.Message.Content[0])
 	}
-	if message.SessionID != "session-1" {
-		t.Fatalf("SessionID = %q, want session-1", message.SessionID)
+	return result
+}
+
+// TestToolResultBlockContentAccessors 对照解码值访问器与原先预编码 JSON 的读取语义。
+func TestToolResultBlockContentAccessors(t *testing.T) {
+	cases := map[string]struct {
+		content    any
+		wantString string
+		wantOK     bool
+	}{
+		"string":  {"<b>\"quoted\"</b>", "<b>\"quoted\"</b>", true},
+		"empty":   {"", "", true},
+		"array":   {[]any{map[string]any{"type": "text", "text": "hi"}}, "", false},
+		"object":  {map[string]any{"a": 1.0}, "", false},
+		"missing": {nil, "", false},
 	}
-	if message.Raw["type"] != "stream_request_start" {
-		t.Fatalf("Raw[type] = %#v, want stream_request_start", message.Raw["type"])
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			block := decodeToolResultBlock(t, tc.content)
+			if !reflect.DeepEqual(block.Content, tc.content) {
+				t.Fatalf("Content = %#v, want decoded %#v", block.Content, tc.content)
+			}
+			assertToolResultReads(t, block, tc.content, tc.wantString, tc.wantOK)
+		})
+	}
+}
+
+// TestToolResultBlockAcceptsRawMessageContent 保持手工构造块时 json.RawMessage 的读取语义。
+func TestToolResultBlockAcceptsRawMessageContent(t *testing.T) {
+	assertToolResultReads(t, ToolResultBlock{Content: json.RawMessage(`"ok"`)}, "ok", "ok", true)
+	assertToolResultReads(t, ToolResultBlock{Content: json.RawMessage(`[1,2]`)}, []any{1.0, 2.0}, "", false)
+	assertToolResultReads(t, ToolResultBlock{Content: json.RawMessage(nil)}, nil, "", false)
+}
+
+func assertToolResultReads(t *testing.T, block ToolResultBlock, decoded any, wantString string, wantOK bool) {
+	t.Helper()
+	var wantJSON json.RawMessage
+	if decoded != nil {
+		wantJSON, _ = json.Marshal(decoded)
+	}
+	if got := block.ContentJSON(); string(got) != string(wantJSON) {
+		t.Fatalf("ContentJSON = %s, want %s", got, wantJSON)
+	}
+	if got, ok := block.ContentString(); got != wantString || ok != wantOK {
+		t.Fatalf("ContentString = %q, %t; want %q, %t", got, ok, wantString, wantOK)
+	}
+	var got any
+	if err := block.DecodeContent(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, decoded) {
+		t.Fatalf("DecodeContent = %#v, want %#v", got, decoded)
+	}
+}
+
+func TestClassifyTerminal(t *testing.T) {
+	cases := []struct {
+		name           string
+		subtype        string
+		terminalReason string
+		want           TerminalCategory
+	}{
+		{name: "success subtype", subtype: "success", want: TerminalCategorySuccess},
+		{name: "completed reason", terminalReason: "completed", want: TerminalCategorySuccess},
+		{name: "interrupted", terminalReason: "user_interrupt", want: TerminalCategoryInterrupted},
+		{name: "limit", terminalReason: "max_output_tokens", want: TerminalCategoryLimit},
+		{name: "cancelled", subtype: "cancelled", want: TerminalCategoryCancelled},
+		{name: "error", subtype: "error", want: TerminalCategoryError},
+		{name: "CC execution error", subtype: "error_during_execution", want: TerminalCategoryError},
+		{name: "CC turn limit", subtype: "error_max_turns", want: TerminalCategoryLimit},
+		{name: "unknown", subtype: "mystery", want: TerminalCategoryUnknown},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClassifyTerminal(tc.subtype, tc.terminalReason); got != tc.want {
+				t.Fatalf("ClassifyTerminal() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResultMessageTerminalCategoryUsesIsErrorFallback(t *testing.T) {
+	result := ResultMessage{Subtype: "mystery", IsError: true}
+	if got := result.TerminalCategory(); got != TerminalCategoryError {
+		t.Fatalf("TerminalCategory() = %q, want error", got)
+	}
+	result = ResultMessage{Subtype: "success", IsError: true}
+	if got := result.TerminalCategory(); got != TerminalCategoryError {
+		t.Fatalf("TerminalCategory(success + is_error) = %q, want error", got)
+	}
+	if !TerminalCategoryInterrupted.IsUserInterrupted() {
+		t.Fatal("interrupted IsUserInterrupted() = false, want true")
+	}
+	if !TerminalCategoryError.IsRetryable() {
+		t.Fatal("error IsRetryable() = false, want true")
+	}
+}
+
+func TestParseTokenUsage(t *testing.T) {
+	raw := map[string]any{
+		"input_tokens":                json.Number("10"),
+		"output_tokens":               float64(20),
+		"cache_creation_input_tokens": int64(3),
+		"cache_read_input_tokens":     4,
+		"reasoning_tokens":            5,
+		"provider_field":              "kept",
+	}
+
+	usage, ok := ParseTokenUsage(raw)
+	if !ok {
+		t.Fatal("ParseTokenUsage() ok = false, want true")
+	}
+	if usage.InputTokens != 10 || usage.OutputTokens != 20 || usage.CacheCreationInputTokens != 3 || usage.CacheReadInputTokens != 4 || usage.ReasoningTokens != 5 {
+		t.Fatalf("usage = %#v, want parsed token fields", usage)
+	}
+	if usage.TotalTokens != 42 {
+		t.Fatalf("TotalTokens = %d, want 42", usage.TotalTokens)
+	}
+	if usage.Raw["provider_field"] != "kept" {
+		t.Fatalf("Raw = %#v, want provider field preserved", usage.Raw)
+	}
+}
+
+func TestTokenUsageFromResultFallsBackToModelUsage(t *testing.T) {
+	result := ResultMessage{
+		ModelUsage: map[string]any{
+			"model-a": map[string]any{"input_tokens": 10, "output_tokens": 20},
+			"model-b": map[string]any{"input_tokens": 3, "output_tokens": 4},
+		},
+	}
+
+	usage, ok := result.TokenUsage()
+	if !ok {
+		t.Fatal("TokenUsage() ok = false, want true")
+	}
+	if usage.InputTokens != 13 || usage.OutputTokens != 24 || usage.TotalTokens != 37 {
+		t.Fatalf("usage = %#v, want aggregated model usage", usage)
 	}
 }

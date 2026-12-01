@@ -104,7 +104,7 @@ reuse safety, file/network confinement or clean-host installation acceptance. Ho
 must retain a failed cleanup boundary instead of treating a closed stream as proof
 that resources can be reused.
 
-The internal `processscope` package is an unconnected macOS supervision component,
+The internal `supervise` package (scope observation and cleanup) is an internal macOS supervision component,
 not a public capability or a stronger default `Close` guarantee. It registers a
 distinct same-user resource coalition before execution, binds it to the boot UUID,
 and signals members using audited PID versions. `CapturePeer` binds registration
@@ -121,7 +121,7 @@ unavailable; initial macOS 14.0 lacks the required signal API. Trusted bootstrap
 durable host binding, default transport integration and scratch recovery remain
 unimplemented by this component.
 
-`cmd/nexus-runtime-bootstrap` and internal `processbootstrap` supply the receiving
+`cmd/nexus-runtime-bootstrap` and internal `supervise` supply the receiving
 half of the launch protocol. The helper authenticates the fixed host audit token,
 waits with a deadline for one bounded request and exactly three directional pipes,
 and uses in-place exec with explicit argv/environment/cwd. Neither the task nor

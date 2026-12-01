@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/runtimeinfo"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
@@ -92,7 +91,7 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 		return joinErrors(err, closeErr)
 	}
 
-	initializeResponse := runtimeinfo.DecodeInitializeResponse(response)
+	initializeResponse := decodeInitializeSnapshot(response)
 	lifecycle.setInitializeResponse(initializeResponse)
 	if err := c.requireSandboxReadyForSend(); err != nil {
 		closeErr := c.Disconnect(context.WithoutCancel(ctx))

@@ -10,7 +10,7 @@ import (
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/agent"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpwire"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
@@ -519,11 +519,11 @@ func cloneAgentDefinitions(input map[string]agent.Definition) map[string]agent.D
 }
 
 func cloneMCPServerConfigs(input map[string]mcp.ServerConfig) map[string]mcp.ServerConfig {
-	return mcpwire.CloneServerConfigs(input)
+	return mcpbridge.CloneServerConfigs(input)
 }
 
 func cloneSDKMCPServers(input map[string]mcp.SDKMCPServer) map[string]mcp.SDKMCPServer {
-	return mcpwire.CloneSDKServers(input)
+	return mcpbridge.CloneSDKServers(input)
 }
 
 func cloneHooks(input map[hook.Event][]hook.Matcher) map[hook.Event][]hook.Matcher {

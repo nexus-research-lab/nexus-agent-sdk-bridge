@@ -206,3 +206,11 @@ type Review struct {
 	Authorization string `json:"authorization"`
 	Rationale     string `json:"rationale"`
 }
+
+type Boundary string
+
+const (
+	BoundaryTool           Boundary = "tool"
+	BoundarySandboxEscape  Boundary = "sandbox_escape"
+	BoundarySandboxNetwork Boundary = "sandbox_network"
+)
