@@ -157,6 +157,9 @@ func writeRuntimeArgFile(
 		if err := os.Chmod(path, fileMode); err != nil {
 			return "", err
 		}
+		// 内容命中复用时刷新修改时间，避免活跃配置在 24h 后被并发清理误删。
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
 		return path, nil
 	}
 	temp, err := os.CreateTemp(root, "."+prefix+"-*"+extension)

@@ -94,6 +94,8 @@ func (s *Session) Supports(capability Capability) bool {
 }
 
 func (c *sessionCore) supports(capability Capability) bool {
+	opts := c.optionsSnapshot()
+	kind := normalizedRuntimeKind(opts.Runtime.Kind)
 	switch capability {
 	case CapabilitySendOptions,
 		CapabilityInternalContext,
@@ -105,48 +107,48 @@ func (c *sessionCore) supports(capability Capability) bool {
 		CapabilitySessionFork:
 		return true
 	case CapabilitySendTaskMessage, CapabilityAutoDream:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS
+		return kind == RuntimeNXS
 	case CapabilityUpdateEnvironment:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS
+		return kind == RuntimeNXS
 	case CapabilityRequiredSandbox:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, requiredSandboxProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, requiredSandboxProtocolCapability)
 	case CapabilitySandboxFileTools:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxFileToolsProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxFileToolsProtocolCapability)
 	case CapabilitySandboxSearchTools:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSearchToolsProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSearchToolsProtocolCapability)
 	case CapabilitySandboxMCPNetwork:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPNetworkProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPNetworkProtocolCapability)
 	case CapabilitySandboxMCPHelpers:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPHelpersProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPHelpersProtocolCapability)
 	case CapabilitySandboxMCPStdio:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPStdioProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPStdioProtocolCapability)
 	case CapabilitySandboxMediaNetwork:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaNetworkProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaNetworkProtocolCapability)
 	case CapabilitySandboxMediaFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaFilesProtocolCapability)
 	case CapabilitySandboxNotebookFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxNotebookFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxNotebookFilesProtocolCapability)
 	case CapabilitySandboxSkillFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSkillFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSkillFilesProtocolCapability)
 	case CapabilitySandboxContextFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxContextFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxContextFilesProtocolCapability)
 	case CapabilitySandboxProjectFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxProjectFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxProjectFilesProtocolCapability)
 	case CapabilitySandboxManagedPolicy:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxManagedPolicyProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxManagedPolicyProtocolCapability)
 	case CapabilitySandboxSettingsFiles:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsFilesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsFilesProtocolCapability)
 	case CapabilitySandboxSettingsWrites:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsWritesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsWritesProtocolCapability)
 	case CapabilitySandboxResources:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxResourcesProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxResourcesProtocolCapability)
 	case CapabilityClaudeRestricted:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude && claudeRestrictedRequired(c.options)
+		return kind == RuntimeClaude && claudeRestrictedRequired(opts)
 	case CapabilityClaudeNativeSandbox:
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude && claudeNativeSandboxRequired(c.options)
+		return kind == RuntimeClaude && claudeNativeSandboxRequired(opts)
 	case CapabilityAutoReview:
 		// Claude 使用原生控制确认模式；nxs 使用扩展协议协商。此能力不代表账号或模型可用性。
-		return normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude || slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, autoReviewProtocolCapability)
+		return kind == RuntimeClaude || slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, autoReviewProtocolCapability)
 	case CapabilityHookResponseAck:
 		return slices.Contains(
 			c.lifecycle.initializeResponseValue().ProtocolCapabilities,

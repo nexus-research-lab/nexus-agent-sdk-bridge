@@ -135,14 +135,16 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, fmt.Errorf("client: system prompt file and system prompt preset cannot be used together")
 	}
 	if result.System.Preset != nil {
-		if result.System.Preset.Preset == "" {
-			result.System.Preset.Preset = "nexus"
+		preset := *result.System.Preset
+		if preset.Preset == "" {
+			preset.Preset = "nexus"
 		}
-		if result.System.Preset.Preset != "nexus" {
-			return Options{}, fmt.Errorf("client: unsupported system prompt preset %q", result.System.Preset.Preset)
+		if preset.Preset != "nexus" {
+			return Options{}, fmt.Errorf("client: unsupported system prompt preset %q", preset.Preset)
 		}
-		if result.System.ExcludeDynamicSections == nil && result.System.Preset.ExcludeDynamicSections != nil {
-			value := *result.System.Preset.ExcludeDynamicSections
+		result.System.Preset = &preset
+		if result.System.ExcludeDynamicSections == nil && preset.ExcludeDynamicSections != nil {
+			value := *preset.ExcludeDynamicSections
 			result.System.ExcludeDynamicSections = &value
 		}
 	}
@@ -150,12 +152,14 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, fmt.Errorf("client: tools and tools preset cannot be used together")
 	}
 	if result.Tools.Preset != nil {
-		if result.Tools.Preset.Preset == "" {
-			result.Tools.Preset.Preset = "nexus"
+		preset := *result.Tools.Preset
+		if preset.Preset == "" {
+			preset.Preset = "nexus"
 		}
-		if result.Tools.Preset.Preset != "nexus" {
-			return Options{}, fmt.Errorf("client: unsupported tools preset %q", result.Tools.Preset.Preset)
+		if preset.Preset != "nexus" {
+			return Options{}, fmt.Errorf("client: unsupported tools preset %q", preset.Preset)
 		}
+		result.Tools.Preset = &preset
 	}
 	skills, err := result.Skills.normalized()
 	if err != nil {
@@ -176,21 +180,27 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, err
 	}
 
+	result.Env = cloneStringMap(result.Env)
 	if result.Env == nil {
 		result.Env = map[string]string{}
 	}
+	result.ExtraArgs = cloneStringMap(result.ExtraArgs)
 	if result.ExtraArgs == nil {
 		result.ExtraArgs = map[string]string{}
 	}
+	result.MCP.Servers = cloneMCPServerConfigs(result.MCP.Servers)
 	if result.MCP.Servers == nil {
 		result.MCP.Servers = map[string]mcp.ServerConfig{}
 	}
+	result.Hooks.Matchers = cloneHooks(result.Hooks.Matchers)
 	if result.Hooks.Matchers == nil {
 		result.Hooks.Matchers = map[hook.Event][]hook.Matcher{}
 	}
+	result.MCP.SDKServers = cloneSDKMCPServers(result.MCP.SDKServers)
 	if result.MCP.SDKServers == nil {
 		result.MCP.SDKServers = map[string]mcp.SDKMCPServer{}
 	}
+	result.Agents = cloneAgentDefinitions(result.Agents)
 	if result.Agents == nil {
 		result.Agents = map[string]agent.Definition{}
 	}
@@ -207,9 +217,6 @@ func (o Options) normalized() (Options, error) {
 				Instance: server,
 			}
 		}
-	}
-	if err := materializeProcessArgFiles(&result); err != nil {
-		return Options{}, err
 	}
 	if result.OutputFormat != nil {
 		if result.OutputFormat.Type != "" && result.OutputFormat.Type != OutputFormatTypeJSONSchema {

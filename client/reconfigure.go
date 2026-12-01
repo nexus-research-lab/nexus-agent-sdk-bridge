@@ -27,7 +27,7 @@ func (c *sessionCore) reconfigure(ctx context.Context, options Options) error {
 	if err != nil {
 		return err
 	}
-	currentOptions := c.options
+	currentOptions := c.optionsSnapshot()
 
 	if reason, ok := restartReasonForReconfigure(currentOptions, nextOptions); ok {
 		return &RestartRequiredError{Reason: reason}
@@ -41,7 +41,21 @@ func (c *sessionCore) reconfigure(ctx context.Context, options Options) error {
 		}
 		return err
 	}
-	c.options = nextOptions
+	// 空值/零值字段不会下发到 runtime，提交本地快照时保留 runtime 实际仍在生效的值。
+	committed := nextOptions
+	if committed.Runtime.PermissionMode == "" {
+		committed.Runtime.PermissionMode = currentOptions.Runtime.PermissionMode
+		if currentOptions.Runtime.AllowDangerouslySkipPermissions {
+			committed.Runtime.AllowDangerouslySkipPermissions = true
+		}
+	}
+	if strings.TrimSpace(committed.Model) == "" {
+		committed.Model = currentOptions.Model
+	}
+	if committed.Runtime.MaxThinkingTokens <= 0 {
+		committed.Runtime.MaxThinkingTokens = currentOptions.Runtime.MaxThinkingTokens
+	}
+	c.setOptions(committed)
 	return nil
 }
 

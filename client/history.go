@@ -235,6 +235,7 @@ func findSessionRecord(sessionID string, directory string) (*sessionRecord, erro
 	if sessionID == "" {
 		return nil, errors.New("client: session id is required")
 	}
+	directory = strings.TrimSpace(directory)
 	files, err := sessionFiles(directory, true)
 	if err != nil {
 		return nil, err
@@ -244,9 +245,13 @@ func findSessionRecord(sessionID string, directory string) (*sessionRecord, erro
 		if err != nil {
 			return nil, err
 		}
-		if record.info.SessionID == sessionID {
-			return &record, nil
+		if record.info.SessionID != sessionID {
+			continue
 		}
+		if directory != "" && !sessionMatchesDirectory(record, directory, true) {
+			continue
+		}
+		return &record, nil
 	}
 	return nil, nil
 }

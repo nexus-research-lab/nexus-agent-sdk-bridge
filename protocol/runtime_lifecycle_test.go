@@ -165,3 +165,47 @@ func TestDecodeMessageDerivesStructuredOutputSubagentLifecycle(t *testing.T) {
 		t.Fatalf("Subagent output leaked into lifecycle: %+v", event.Metadata)
 	}
 }
+
+func TestTaskUpdatedAndStructuredOutputEmptyStatusRemainsProgress(t *testing.T) {
+	updated, err := DecodeMessage(map[string]any{
+		"type":       "system",
+		"subtype":    "task_updated",
+		"uuid":       "task-update-1",
+		"session_id": "session-1",
+		"task_id":    "task-1",
+		"patch": map[string]any{
+			"description": "still working",
+		},
+	})
+	if err != nil {
+		t.Fatalf("DecodeMessage(task_updated) error = %v", err)
+	}
+	if len(updated.RuntimeLifecycle) != 1 {
+		t.Fatalf("task_updated lifecycle count = %d, want 1", len(updated.RuntimeLifecycle))
+	}
+	if got := updated.RuntimeLifecycle[0]; got.Phase != RuntimeLifecycleProgress || got.Status != "" || got.Failed {
+		t.Fatalf("task_updated empty status event = %+v, want progress with empty status", got)
+	}
+
+	attachment, err := DecodeMessage(map[string]any{
+		"type":       "attachment",
+		"uuid":       "attachment-2",
+		"session_id": "session-1",
+		"attachment": map[string]any{
+			"type": "structured_output",
+			"data": map[string]any{
+				"agentId":   "child-2",
+				"toolUseId": "call-agent-2",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DecodeMessage(structured_output) error = %v", err)
+	}
+	if len(attachment.RuntimeLifecycle) != 1 {
+		t.Fatalf("structured_output lifecycle count = %d, want 1", len(attachment.RuntimeLifecycle))
+	}
+	if got := attachment.RuntimeLifecycle[0]; got.Phase != RuntimeLifecycleProgress || got.Status != "" || got.Failed {
+		t.Fatalf("structured_output empty status event = %+v, want progress with empty status", got)
+	}
+}

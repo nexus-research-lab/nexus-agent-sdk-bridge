@@ -83,12 +83,12 @@ func IntValueStrict(value any) (int, bool) {
 		return int(typed), true
 	case float32:
 		floatValue := float64(typed)
-		if math.Trunc(floatValue) != floatValue {
+		if math.IsNaN(floatValue) || math.IsInf(floatValue, 0) || math.Trunc(floatValue) != floatValue {
 			return 0, false
 		}
 		return int(typed), true
 	case float64:
-		if math.Trunc(typed) != typed {
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || math.Trunc(typed) != typed {
 			return 0, false
 		}
 		return int(typed), true
@@ -247,8 +247,9 @@ func FirstNonNilIntPointer(values ...any) *int {
 		if value == nil {
 			continue
 		}
-		parsed := IntValue(value)
-		return &parsed
+		if parsed, ok := IntValueStrict(value); ok {
+			return &parsed
+		}
 	}
 	return nil
 }

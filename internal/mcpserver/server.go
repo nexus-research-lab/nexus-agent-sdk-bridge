@@ -190,8 +190,12 @@ func (s *SimpleServer) HandleMessage(ctx context.Context, message map[string]any
 			return jsonRPCError(messageID, -32603, err.Error()), nil
 		}
 
+		content := result.Content
+		if content == nil {
+			content = []map[string]any{}
+		}
 		response := map[string]any{
-			"content": result.Content,
+			"content": content,
 		}
 		if len(result.StructuredContent) > 0 {
 			response["structuredContent"] = result.StructuredContent

@@ -178,7 +178,7 @@ func DeriveRuntimeLifecycleEvents(message ReceivedMessage) []RuntimeLifecycleEve
 		})
 	}
 	if taskUpdated != nil {
-		status := normalizeLifecycleTerminalStatus(firstLifecycleValue(taskUpdated.Status, taskUpdated.Patch.Status))
+		status := normalizeLifecycleOptionalStatus(firstLifecycleValue(taskUpdated.Status, taskUpdated.Patch.Status))
 		phase := RuntimeLifecycleProgress
 		if lifecycleStatusTerminal(status) {
 			phase = RuntimeLifecycleFinished
@@ -253,7 +253,7 @@ func structuredOutputSubagentLifecycle(
 	if taskID == "" || toolUseID == "" {
 		return RuntimeLifecycleEvent{}, false
 	}
-	status := normalizeLifecycleTerminalStatus(firstLifecycleValue(
+	status := normalizeLifecycleOptionalStatus(firstLifecycleValue(
 		lifecycleMapString(data, "task_status", "taskStatus"),
 		lifecycleMapString(data, "status"),
 	))
@@ -339,6 +339,13 @@ func stringPointerValue(value *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*value)
+}
+
+func normalizeLifecycleOptionalStatus(status string) string {
+	if strings.TrimSpace(status) == "" {
+		return ""
+	}
+	return normalizeLifecycleTerminalStatus(status)
 }
 
 func normalizeLifecycleTerminalStatus(status string) string {
