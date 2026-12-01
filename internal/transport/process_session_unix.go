@@ -61,6 +61,7 @@ func (s processSession) cleanupWith(list func(int) ([]int, error), kill func(int
 
 	terminated := make(map[int]struct{})
 	var cleanupErr error
+	observedEmpty := false
 	for attempt := 0; attempt < processSessionCleanupAttempts; attempt++ {
 		processIDs, err := list(s.sessionID)
 		if err != nil {
@@ -69,6 +70,7 @@ func (s processSession) cleanupWith(list func(int) ([]int, error), kill func(int
 		sort.Ints(processIDs)
 
 		found := false
+		allPermDenied := true
 		for _, processID := range processIDs {
 			if processID <= 1 || processID == os.Getpid() || processID == s.sessionID {
 				continue
@@ -76,14 +78,26 @@ func (s processSession) cleanupWith(list func(int) ([]int, error), kill func(int
 			found = true
 			if err := kill(processID); err != nil && !errors.Is(err, syscall.ESRCH) {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("kill process %d: %w", processID, err))
+				if !errors.Is(err, syscall.EPERM) {
+					allPermDenied = false
+				}
 				continue
 			}
+			allPermDenied = false
 			terminated[processID] = struct{}{}
 		}
 		if !found {
+			observedEmpty = true
+			break
+		}
+		// 全部候选后代均因权限不足被拒绝时重试无意义，直接进入终态核对。
+		if allPermDenied {
 			break
 		}
 		pause(processSessionCleanupInterval)
+	}
+	if observedEmpty {
+		return len(terminated), cleanupErr
 	}
 	remaining, err := list(s.sessionID)
 	if err != nil {

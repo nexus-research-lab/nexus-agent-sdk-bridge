@@ -62,16 +62,32 @@ func jobPID(ctx context.Context, i Intent) (int, error) {
 	return pid, nil
 }
 func removeJob(ctx context.Context, i Intent) error {
-	_, err := launchctl(ctx, "bootout", service(i))
-	if err == nil {
-		return nil
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(lastErr, err)
+		}
+		_, err := launchctl(ctx, "bootout", service(i))
+		if err == nil {
+			return nil
+		}
+		output, lookupErr := launchctl(ctx, "print", service(i))
+		var exit *exec.ExitError
+		if errors.As(lookupErr, &exit) && exit.ExitCode() == 113 && strings.Contains(output, `Could not find service "`+i.JobLabel+`"`) {
+			return nil
+		}
+		lastErr = errors.Join(fmt.Errorf("revoke bootstrap job: %w", err), lookupErr)
+		if attempt < 2 {
+			timer := time.NewTimer(time.Duration(attempt+1) * 100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return errors.Join(lastErr, ctx.Err())
+			case <-timer.C:
+			}
+		}
 	}
-	output, lookupErr := launchctl(ctx, "print", service(i))
-	var exit *exec.ExitError
-	if errors.As(lookupErr, &exit) && exit.ExitCode() == 113 && strings.Contains(output, `Could not find service "`+i.JobLabel+`"`) {
-		return nil
-	}
-	return errors.Join(fmt.Errorf("revoke bootstrap job: %w", err), lookupErr)
+	return lastErr
 }
 func jobDefinition(i Intent, helper, socket, observer string) []byte {
 	quote := func(s string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(s)); return b.String() }

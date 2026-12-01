@@ -158,3 +158,28 @@ func testProcessSession(pid int) int {
 	}
 	return sessionID
 }
+
+func TestProcessSessionCleanupStopsEarlyOnEPERM(t *testing.T) {
+	listCalls := 0
+	killCalls := 0
+	pauses := 0
+	_, err := (processSession{sessionID: 9000}).cleanupWith(
+		func(int) ([]int, error) {
+			listCalls++
+			return []int{9001}, nil
+		},
+		func(int) error {
+			killCalls++
+			return syscall.EPERM
+		},
+		func(time.Duration) {
+			pauses++
+		},
+	)
+	if err == nil || !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("cleanupWith(EPERM) error = %v, want EPERM", err)
+	}
+	if killCalls != 1 || pauses != 0 || listCalls != 2 {
+		t.Fatalf("cleanupWith(EPERM) calls = (list:%d kill:%d pause:%d), want (2, 1, 0)", listCalls, killCalls, pauses)
+	}
+}

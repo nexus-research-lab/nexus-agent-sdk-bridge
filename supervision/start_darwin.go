@@ -121,6 +121,7 @@ func Start(ctx context.Context, config Config, command Command) (process *Proces
 	if err := p.host.Register(ctx, intent, p.scope.Registration()); err != nil {
 		return p, err
 	}
+	p.registered = true
 	inputR, inputW, err := os.Pipe()
 	if err != nil {
 		return p, err

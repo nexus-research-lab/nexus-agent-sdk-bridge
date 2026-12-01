@@ -19,10 +19,42 @@ import (
 const windowsProcessCleanupTimeoutMS = 5000
 
 type windowsJobSession struct {
+	mu           sync.Mutex
 	job          windows.Handle
 	cleanupOnce  sync.Once
 	terminated   int
 	cleanupError error
+}
+
+type jobObjectBasicAccountingInformation struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
+const windowsJobObjectBasicAccountingInfoClass = 1
+
+var procQueryInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryInformationJobObject")
+
+func windowsJobActiveProcesses(job windows.Handle) (uint32, error) {
+	var info jobObjectBasicAccountingInformation
+	var returned uint32
+	r1, _, err := procQueryInformationJobObject.Call(
+		uintptr(job),
+		uintptr(windowsJobObjectBasicAccountingInfoClass),
+		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Sizeof(info)),
+		uintptr(unsafe.Pointer(&returned)),
+	)
+	if r1 == 0 {
+		return 0, err
+	}
+	return info.ActiveProcesses, nil
 }
 
 type processSession struct {
@@ -145,46 +177,71 @@ func resumeInitialRuntimeThread(processID uint32) error {
 func (s processSession) id() int { return s.sessionID }
 
 func (s processSession) hasDirectCleanup() bool {
-	return s.state != nil && s.state.job != 0
+	if s.state == nil {
+		return false
+	}
+	s.state.mu.Lock()
+	hasJob := s.state.job != 0
+	s.state.mu.Unlock()
+	return hasJob
 }
 
 func (s processSession) cleanup() (int, error) {
-	if s.state == nil || s.state.job == 0 {
+	if s.state == nil {
 		return 0, nil
 	}
 	state := s.state
 	state.cleanupOnce.Do(func() {
+		state.mu.Lock()
+		job := state.job
+		state.mu.Unlock()
+		if job == 0 {
+			return
+		}
 		defer func() {
-			if err := windows.CloseHandle(state.job); err != nil {
+			if err := windows.CloseHandle(job); err != nil {
 				state.cleanupError = errors.Join(state.cleanupError, fmt.Errorf("close runtime job object: %w", err))
 			}
+			state.mu.Lock()
 			state.job = 0
+			state.mu.Unlock()
 		}()
 
-		// Job Object 在所有成员退出后可等待；先观察一次，避免对已自然
-		// 退出的 runtime 把 ERROR_ACCESS_DENIED 误报成清理失败。
-		if event, err := windows.WaitForSingleObject(state.job, 0); err == nil && event == windows.WAIT_OBJECT_0 {
+		// Windows Job Object 在成员自然退出时不会自动置为 signaled；必须通过
+		// QueryInformationJobObject 核对 ActiveProcesses，避免误报终止或误判清理失败。
+		active, queryErr := windowsJobActiveProcesses(job)
+		if queryErr == nil && active == 0 {
 			return
 		}
 
-		if err := windows.TerminateJobObject(state.job, 1); err != nil {
-			// 主进程可能恰好在初次观察后退出；再次等待可证明完整 Job
-			// 已收口，不能把竞态误判为失败。
-			if event, waitErr := windows.WaitForSingleObject(state.job, windowsProcessCleanupTimeoutMS); waitErr == nil && event == windows.WAIT_OBJECT_0 {
+		if err := windows.TerminateJobObject(job, 1); err != nil {
+			// 主进程及后代可能恰好在初次查询后自然退出；再次核对 ActiveProcesses。
+			if after, afterErr := windowsJobActiveProcesses(job); afterErr == nil && after == 0 {
+				return
+			}
+			if event, waitErr := windows.WaitForSingleObject(job, windowsProcessCleanupTimeoutMS); waitErr == nil && event == windows.WAIT_OBJECT_0 {
 				return
 			}
 			state.cleanupError = fmt.Errorf("terminate runtime job object: %w", err)
 			return
 		}
-		state.terminated = 1
-		event, waitErr := windows.WaitForSingleObject(state.job, windowsProcessCleanupTimeoutMS)
+		if queryErr == nil && active > 0 {
+			state.terminated = int(active)
+		} else {
+			state.terminated = 1
+		}
+		event, waitErr := windows.WaitForSingleObject(job, windowsProcessCleanupTimeoutMS)
+		if waitErr == nil && event == windows.WAIT_OBJECT_0 {
+			return
+		}
+		if after, afterErr := windowsJobActiveProcesses(job); afterErr == nil && after == 0 {
+			return
+		}
 		if waitErr != nil {
 			state.cleanupError = fmt.Errorf("wait for runtime job object: %w", waitErr)
 			return
 		}
-		if event != windows.WAIT_OBJECT_0 {
-			state.cleanupError = fmt.Errorf("runtime job object did not become empty: wait=%d", event)
-		}
+		state.cleanupError = fmt.Errorf("runtime job object did not become empty: wait=%d", event)
 	})
 	return state.terminated, state.cleanupError
 }

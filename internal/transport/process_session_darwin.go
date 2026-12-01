@@ -8,6 +8,7 @@ package transport
 import (
 	"errors"
 	"fmt"
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -16,18 +17,19 @@ import (
 // darwinProcessZombie 对应 <sys/proc.h> 的 SZOMB。
 const darwinProcessZombie = 5
 
-// processIDsInSession 只忽略快照之后已退出的进程，不把观察错误解释为空集合。
+// processIDsInSession 只检查同用户存活进程并忽略快照后已退出的进程，避免其他用户守护进程触发 EPERM。
 func processIDsInSession(sessionID int) ([]int, error) {
 	processes, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
 		return nil, fmt.Errorf("list process session %d: %w", sessionID, err)
 	}
 
+	currentUID := uint32(os.Getuid())
 	processIDs := make([]int, 0)
 	for _, process := range processes {
 		processID := int(process.Proc.P_pid)
-		// 僵尸进程已不再运行，只等父进程回收，不能视为残留后代。
-		if processID <= 1 || process.Proc.P_stat == darwinProcessZombie {
+		// 僵尸进程已不再运行，只等父进程回收，不能视为残留后代；其他用户的进程不属于本用户 session。
+		if processID <= 1 || process.Proc.P_stat == darwinProcessZombie || process.Eproc.Ucred.Uid != currentUID {
 			continue
 		}
 		currentSessionID, err := syscall.Getsid(processID)

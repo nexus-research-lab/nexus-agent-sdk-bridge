@@ -89,20 +89,7 @@ func buildClaudeRestrictedProbeEnvironment(
 }
 
 func claudeRestrictedProbeSecretKey(key string) bool {
-	normalized := strings.ToUpper(strings.TrimSpace(key))
-	if normalized == "" {
-		return true
-	}
-	for _, marker := range []string{
-		"_API_KEY", "_AUTH_TOKEN", "_TOKEN", "_SECRET", "_PASSWORD", "_PASS",
-		"_CREDENTIAL", "AUTHORIZATION", "COOKIE", "HTTP_PROXY", "HTTPS_PROXY",
-		"ALL_PROXY", "NO_PROXY",
-	} {
-		if strings.Contains(normalized, marker) {
-			return true
-		}
-	}
-	return false
+	return inheritedProcessEnvironmentSecretKey(key)
 }
 
 type limitedProbeBuffer struct {

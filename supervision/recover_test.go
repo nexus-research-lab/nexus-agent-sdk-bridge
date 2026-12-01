@@ -98,7 +98,7 @@ func TestRecoveryOrderingAndFailures(t *testing.T) {
 			case "restore":
 				want = []string{"observe", "restore"}
 			case "revoke":
-				want = []string{"observe", "restore", "revoke"}
+				want = []string{"observe", "restore", "revoke", "reap"}
 			case "reap":
 				want = []string{"observe", "restore", "revoke", "reap"}
 			case "boot", "bad_proof":

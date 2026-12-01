@@ -92,16 +92,19 @@ func recoverLaunch(ctx context.Context, record Recovery, host RecoveryHost, ops 
 		return err
 	}
 	// 新 boot 的同名 job 不属于原启动，不按旧身份撤销它。
+	var revokeErr error
 	if observer.BootID == i.BootID {
-		if err := ops.revoke(ctx, i); err != nil {
-			return err
-		}
+		revokeErr = ops.revoke(ctx, i)
 	}
 	var evidence *Evidence
 	if reap != nil {
 		proof, err := reap(ctx)
 		if err != nil {
-			return err
+			return errors.Join(revokeErr, err)
+		}
+		if revokeErr != nil {
+			// 即使撤销 job 失败也要尽力停止存活集合，但不得提交 Finish 终态。
+			return revokeErr
 		}
 		boot, err := ops.boot()
 		if err != nil {
@@ -111,6 +114,9 @@ func recoverLaunch(ctx context.Context, record Recovery, host RecoveryHost, ops 
 			return errors.New("recovery lacks exact collection retirement evidence")
 		}
 		evidence = &Evidence{Registration: proof.Registration, Reason: proof.Reason, ObservedBootID: boot}
+	}
+	if revokeErr != nil {
+		return revokeErr
 	}
 	if err := ctx.Err(); err != nil {
 		return err
