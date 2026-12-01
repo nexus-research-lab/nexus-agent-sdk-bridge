@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
@@ -21,6 +22,7 @@ type sessionCore struct {
 
 // runner 持有底层会话运行态，公开 API 通过 Session 收口。
 type runner struct {
+	optionsMu        sync.RWMutex
 	options          Options
 	lifecycle        *sessionLifecycle
 	streams          *sessionStreams
@@ -66,6 +68,36 @@ func newRunner(
 		sdkMCPServers:    newRegistry[mcp.SDKMCPServer](),
 		nextTurnContext:  &nextTurnContextBuffer{},
 	}
+}
+
+func (r *runner) optionsSnapshot() Options {
+	r.optionsMu.RLock()
+	defer r.optionsMu.RUnlock()
+	return r.options
+}
+
+func (r *runner) setOptions(options Options) {
+	r.optionsMu.Lock()
+	r.options = options
+	r.optionsMu.Unlock()
+}
+
+func (r *runner) updateOptions(fn func(*Options)) {
+	r.optionsMu.Lock()
+	fn(&r.options)
+	r.optionsMu.Unlock()
+}
+
+func (r *runner) currentStreams() *sessionStreams {
+	r.lifecycle.connectedMu.RLock()
+	defer r.lifecycle.connectedMu.RUnlock()
+	return r.streams
+}
+
+func (r *runner) currentTransport() Transport {
+	r.lifecycle.connectedMu.RLock()
+	defer r.lifecycle.connectedMu.RUnlock()
+	return r.transport
 }
 
 func joinErrors(left error, right error) error {
@@ -225,7 +257,7 @@ func (s *Session) ID() string {
 	}
 	sessionID := s.core.SessionID()
 	if sessionID == "" {
-		sessionID = strings.TrimSpace(s.core.options.Session.ID)
+		sessionID = strings.TrimSpace(s.core.optionsSnapshot().Session.ID)
 	}
 	if sessionID == defaultSessionID {
 		return ""

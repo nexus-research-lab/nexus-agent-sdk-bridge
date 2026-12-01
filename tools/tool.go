@@ -156,17 +156,21 @@ func NewTyped[T any](
 	if err != nil {
 		return Definition{}, err
 	}
-	return New(name, description, schema, func(ctx context.Context, input map[string]any, toolCtx *Context) (Result, error) {
-		var decoded T
-		payload, err := json.Marshal(input)
-		if err != nil {
-			return Result{}, fmt.Errorf("tools: marshal typed tool input failed: %w", err)
+	var wrapped Handler
+	if handler != nil {
+		wrapped = func(ctx context.Context, input map[string]any, toolCtx *Context) (Result, error) {
+			var decoded T
+			payload, err := json.Marshal(input)
+			if err != nil {
+				return Result{}, fmt.Errorf("tools: marshal typed tool input failed: %w", err)
+			}
+			if err := json.Unmarshal(payload, &decoded); err != nil {
+				return Result{}, fmt.Errorf("tools: decode typed tool input failed: %w", err)
+			}
+			return handler(ctx, decoded, toolCtx)
 		}
-		if err := json.Unmarshal(payload, &decoded); err != nil {
-			return Result{}, fmt.Errorf("tools: decode typed tool input failed: %w", err)
-		}
-		return handler(ctx, decoded, toolCtx)
-	}, options...), nil
+	}
+	return New(name, description, schema, wrapped, options...), nil
 }
 
 // JSONSchemaFor infers a JSON Schema from a Go type.

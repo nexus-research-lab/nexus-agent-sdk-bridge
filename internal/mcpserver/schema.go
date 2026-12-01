@@ -10,10 +10,10 @@ import (
 // JSONSchemaFor infers a JSON Schema from a Go type.
 func JSONSchemaFor[T any]() (map[string]any, error) {
 	var zero T
-	return schemaForType(reflect.TypeOf(zero))
+	return schemaForType(reflect.TypeOf(zero), map[reflect.Type]bool{})
 }
 
-func schemaForType(valueType reflect.Type) (map[string]any, error) {
+func schemaForType(valueType reflect.Type, visiting map[reflect.Type]bool) (map[string]any, error) {
 	if valueType == nil {
 		return map[string]any{"type": "object", "properties": map[string]any{}}, nil
 	}
@@ -33,7 +33,7 @@ func schemaForType(valueType reflect.Type) (map[string]any, error) {
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}, nil
 	case reflect.Slice, reflect.Array:
-		itemSchema, err := schemaForType(valueType.Elem())
+		itemSchema, err := schemaForType(valueType.Elem(), visiting)
 		if err != nil {
 			return nil, err
 		}
@@ -46,6 +46,13 @@ func schemaForType(valueType reflect.Type) (map[string]any, error) {
 	case reflect.Interface:
 		return map[string]any{}, nil
 	case reflect.Struct:
+		// 检测到递归引用环时退化为通用 object，避免无限递归导致栈溢出。
+		if visiting[valueType] {
+			return map[string]any{"type": "object"}, nil
+		}
+		visiting[valueType] = true
+		defer delete(visiting, valueType)
+
 		properties := map[string]any{}
 		required := make([]string, 0, valueType.NumField())
 		for index := 0; index < valueType.NumField(); index++ {
@@ -60,7 +67,7 @@ func schemaForType(valueType reflect.Type) (map[string]any, error) {
 				continue
 			}
 
-			fieldSchema, err := schemaForType(field.Type)
+			fieldSchema, err := schemaForType(field.Type, visiting)
 			if err != nil {
 				return nil, err
 			}

@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file.
 
 - Add running input: with `client.CapabilityRunningInput` (`running_input_v1`) negotiated, `Session.SendRunningInput` sends a `user` message with an `input_id` to the running turn without starting a new one. The runtime adds it before the next model request and acknowledges it with the new `system/input_consumed` message (`SystemMessage.InputConsumed`). Input not acknowledged before the turn's result was not consumed and is discarded by the runtime; the host keeps it for redelivery. nxs is offered the capability during initialization; Claude Code does not advertise it.
 
+### Fixed
+
+- Make `Options.normalized()` pure (deep-cloning caller maps/presets and deferring process arg-file materialization to transport creation) so `Reconfigure`, `OptionsFingerprint`, and `RuntimeLaunchSnapshot` retain MCP server definitions without disk side effects, and refresh arg-file mtime on reuse.
+- Fix `client` session concurrency and lifecycle bugs: allocate a fresh per-connection stream generation on reconnect without mutating live `sync.Once`/channels or double-wrapping stderr callbacks, guard `runner.options`/`streams`/`transport` access, cancel in-flight control callbacks and unblock pending control requests on disconnect, preserve `nextTurnContext` when send preconditions fail, avoid `ReceiveResponse` goroutine leaks on full buffers, and wait for teardown with `context.WithoutCancel` on `Connect`/`Query`/`Prompt` failures.
+- Forward `AcceptFeedback` and cloned `ContentBlocks` on permission decisions, harden Claude native sandbox/restricted validation against `=` args and runtime `ModeBypassPermissions` escalation, keep empty non-terminal `task_updated`/`structured_output` statuses as progress, reject NaN/Inf and non-numeric values in strict integer coercion, enforce directory filtering in `findSessionRecord`, guard recursive schemas and nil MCP `content`, and clean up Unix process groups in `tools.NewHostCommandTool`.
+
 ## [0.3.0] - 2026-11-24
 
 ### Changed

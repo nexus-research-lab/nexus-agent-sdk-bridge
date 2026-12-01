@@ -112,7 +112,7 @@ func (c *sessionCore) applyNextTurnContext(payload map[string]any) map[string]an
 	if len(payload) == 0 || jsonvalue.StringValue(payload["type"]) != "user" {
 		return payload
 	}
-	if normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude {
+	if normalizedRuntimeKind(c.optionsSnapshot().Runtime.Kind) == RuntimeClaude {
 		return payload
 	}
 	blocks := c.nextTurnContext.bind()

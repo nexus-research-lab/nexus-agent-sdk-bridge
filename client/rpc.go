@@ -26,14 +26,15 @@ func (c *sessionCore) interruptWithReason(ctx context.Context, reason string) er
 		return ErrNotConnected
 	}
 
-	if c.transport == nil {
+	activeTransport := c.currentTransport()
+	if activeTransport == nil {
 		return ErrNotConnected
 	}
 	reason = strings.TrimSpace(reason)
 	if reason != "" {
 		return c.sendInterruptControlRequest(ctx, reason)
 	}
-	if err := c.transport.Interrupt(); err != nil {
+	if err := activeTransport.Interrupt(); err != nil {
 		if !errors.Is(err, transport.ErrInterruptUnsupported) {
 			return err
 		}
@@ -49,7 +50,7 @@ func (c *sessionCore) sendInterruptControlRequest(ctx context.Context, reason st
 			Subtype: "interrupt",
 			Reason:  strings.TrimSpace(reason),
 		},
-		interruptControlTimeout(c.options.Runtime.InitializeTimeout),
+		interruptControlTimeout(c.optionsSnapshot().Runtime.InitializeTimeout),
 	)
 	return err
 }
@@ -66,12 +67,15 @@ func (c *sessionCore) setPermissionMode(ctx context.Context, mode permission.Mod
 	if !c.isConnected() {
 		return ErrNotConnected
 	}
+	opts := c.optionsSnapshot()
 	normalizedMode := normalizePermissionMode(mode)
 	if normalizedMode == permission.ModeAuto && !c.supports(CapabilityAutoReview) {
 		return fmt.Errorf("当前运行时未提供自动审核能力，请升级运行时或选择请求批准")
 	}
-	if normalizedMode == permission.ModeBypassPermissions && !c.options.allowsDangerouslySkipPermissions() {
-		return ErrBypassPermissionsNotAllowed
+	if normalizedMode == permission.ModeBypassPermissions {
+		if claudeNativeSandboxRequired(opts) || claudeRestrictedRequired(opts) || !opts.allowsDangerouslySkipPermissions() {
+			return ErrBypassPermissionsNotAllowed
+		}
 	}
 
 	response, err := c.sendControlRequest(
@@ -80,19 +84,21 @@ func (c *sessionCore) setPermissionMode(ctx context.Context, mode permission.Mod
 			Subtype: "set_permission_mode",
 			Mode:    normalizedMode,
 		},
-		c.options.Runtime.InitializeTimeout,
+		opts.Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return err
 	}
 	// Claude 启动参数可能被设置或模型限制降级，必须收到明确确认才算启用。
-	if normalizedMode == permission.ModeAuto && normalizedRuntimeKind(c.options.Runtime.Kind) == RuntimeClaude && jsonvalue.StringValue(response["mode"]) != "auto" {
+	if normalizedMode == permission.ModeAuto && normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeClaude && jsonvalue.StringValue(response["mode"]) != "auto" {
 		return errors.New("Claude 未确认启用自动审核，请检查运行时版本、模型和组织设置，或选择请求批准")
 	}
-	c.options.Runtime.PermissionMode = normalizedMode
-	if normalizedMode == permission.ModeBypassPermissions {
-		c.options.Runtime.AllowDangerouslySkipPermissions = true
-	}
+	c.updateOptions(func(o *Options) {
+		o.Runtime.PermissionMode = normalizedMode
+		if normalizedMode == permission.ModeBypassPermissions {
+			o.Runtime.AllowDangerouslySkipPermissions = true
+		}
+	})
 	return nil
 }
 
@@ -108,10 +114,12 @@ func (c *sessionCore) setModel(ctx context.Context, model string) error {
 			Subtype: "set_model",
 			Model:   model,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err == nil {
-		c.options.Model = model
+		c.updateOptions(func(o *Options) {
+			o.Model = model
+		})
 	}
 	return err
 }
@@ -128,10 +136,12 @@ func (c *sessionCore) setMaxThinkingTokens(ctx context.Context, maxThinkingToken
 			Subtype:           "set_max_thinking_tokens",
 			MaxThinkingTokens: pointerTo(maxThinkingTokens),
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err == nil {
-		c.options.Runtime.MaxThinkingTokens = maxThinkingTokens
+		c.updateOptions(func(o *Options) {
+			o.Runtime.MaxThinkingTokens = maxThinkingTokens
+		})
 	}
 	return err
 }
@@ -140,7 +150,8 @@ func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[str
 	if !c.isConnected() {
 		return ErrNotConnected
 	}
-	if normalizedRuntimeKind(c.options.Runtime.Kind) != RuntimeNXS {
+	opts := c.optionsSnapshot()
+	if normalizedRuntimeKind(opts.Runtime.Kind) != RuntimeNXS {
 		return ErrUnsupportedCapability
 	}
 	if len(environment) == 0 {
@@ -149,16 +160,24 @@ func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[str
 	_, err := c.sendControlRequest(ctx, protocol.ControlRequest{
 		Subtype:   "update_environment_variables",
 		Variables: cloneStringMap(environment),
-	}, c.options.Runtime.InitializeTimeout)
+	}, opts.Runtime.InitializeTimeout)
 	if err != nil {
 		return err
 	}
-	if c.options.Env == nil {
-		c.options.Env = map[string]string{}
-	}
-	for key, value := range environment {
-		c.options.Env[key] = value
-	}
+	c.updateOptions(func(o *Options) {
+		nextEnv := cloneStringMap(o.Env)
+		if nextEnv == nil {
+			nextEnv = map[string]string{}
+		}
+		for key, value := range environment {
+			if value == "" {
+				delete(nextEnv, key)
+				continue
+			}
+			nextEnv[key] = value
+		}
+		o.Env = nextEnv
+	})
 	return nil
 }
 
@@ -173,7 +192,7 @@ func (c *sessionCore) getContextUsage(ctx context.Context) (ContextUsageResponse
 		protocol.ControlRequest{
 			Subtype: "get_context_usage",
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return ContextUsageResponse{}, err
@@ -201,7 +220,7 @@ func (c *sessionCore) rewindFiles(ctx context.Context, userMessageID string, dry
 			UserMessageID: userMessageID,
 			DryRun:        pointerTo(dryRun),
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return RewindFilesResult{}, err
@@ -224,7 +243,7 @@ func (c *sessionCore) removeMessages(ctx context.Context, uuids []string) error 
 			Subtype:      "remove_messages",
 			MessageUUIDs: normalizedUUIDs,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	return err
 }
@@ -264,7 +283,7 @@ func (c *sessionCore) stopTask(ctx context.Context, taskID string) error {
 			Subtype: "stop_task",
 			TaskID:  taskID,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	return err
 }
@@ -292,7 +311,7 @@ func (c *sessionCore) sendTaskMessage(ctx context.Context, taskID string, messag
 				"summary": strings.TrimSpace(summary),
 			},
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return protocol.TaskRunState{}, err
@@ -328,7 +347,7 @@ func (c *sessionCore) applyFlagSettings(ctx context.Context, settings map[string
 			Subtype:  "apply_flag_settings",
 			Settings: jsonvalue.CloneMapPreserveTypedSlices(settings),
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	return err
 }
@@ -343,7 +362,7 @@ func (c *sessionCore) getSettings(ctx context.Context) (SettingsResponse, error)
 		protocol.ControlRequest{
 			Subtype: "get_settings",
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return SettingsResponse{}, err
@@ -356,6 +375,7 @@ func (c *sessionCore) initializationResult(ctx context.Context) (InitializationR
 	if !c.isConnected() {
 		return InitializationResult{}, ErrNotConnected
 	}
+	opts := c.optionsSnapshot()
 	result := initializationResultFromRuntime(c.lifecycle.initializeResponseValue())
 	raw := result.Raw
 	if raw == nil {
@@ -363,8 +383,8 @@ func (c *sessionCore) initializationResult(ctx context.Context) (InitializationR
 		result.Raw = raw
 	}
 	raw["session_id"] = c.currentSessionID()
-	raw["cwd"] = c.options.CWD
-	raw["model"] = c.options.Model
+	raw["cwd"] = opts.CWD
+	raw["model"] = opts.Model
 	return result, nil
 }
 
@@ -427,7 +447,7 @@ func (c *sessionCore) getMCPStatus(ctx context.Context) (mcp.StatusResponse, err
 		protocol.ControlRequest{
 			Subtype: "mcp_status",
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return mcp.StatusResponse{}, err
@@ -453,7 +473,7 @@ func (c *sessionCore) setMCPServers(ctx context.Context, servers map[string]mcp.
 			Subtype: "mcp_set_servers",
 			Servers: serializedServers,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return mcp.SetServersResult{}, err
@@ -476,7 +496,7 @@ func (c *sessionCore) mcpAuthenticate(ctx context.Context, serverName string) (m
 			Subtype:    "mcp_authenticate",
 			ServerName: serverName,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return nil, err
@@ -496,7 +516,7 @@ func (c *sessionCore) mcpClearAuth(ctx context.Context, serverName string) (map[
 			Subtype:    "mcp_clear_auth",
 			ServerName: serverName,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return nil, err
@@ -517,7 +537,7 @@ func (c *sessionCore) submitMCPOAuthCallbackURL(ctx context.Context, serverName 
 			ServerName:  serverName,
 			CallbackURL: callbackURL,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	if err != nil {
 		return nil, err
@@ -540,7 +560,7 @@ func (c *sessionCore) reconnectMCPServer(ctx context.Context, serverName string)
 			Subtype:    "mcp_reconnect",
 			ServerName: serverName,
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	return err
 }
@@ -561,7 +581,7 @@ func (c *sessionCore) setMCPServerEnabled(ctx context.Context, serverName string
 			ServerName: serverName,
 			Enabled:    pointerTo(enabled),
 		},
-		c.options.Runtime.InitializeTimeout,
+		c.optionsSnapshot().Runtime.InitializeTimeout,
 	)
 	return err
 }
