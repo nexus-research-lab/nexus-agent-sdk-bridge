@@ -85,6 +85,56 @@ func boolPointer(value bool) *bool {
 	return &value
 }
 
+func TestControlRequestEffortSerialization(t *testing.T) {
+	t.Run("nil omits effort field", func(t *testing.T) {
+		encoded, err := json.Marshal(NewControlRequestEnvelope("req-1", ControlRequest{Subtype: "set_model", Model: "sonnet"}))
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(encoded, &payload); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		request := payload["request"].(map[string]any)
+		if _, exists := request["effort"]; exists {
+			t.Fatalf("effort should be omitted when nil: %#v", request)
+		}
+	})
+
+	t.Run("empty string is explicitly serialized", func(t *testing.T) {
+		empty := ""
+		encoded, err := json.Marshal(NewControlRequestEnvelope("req-2", ControlRequest{Subtype: "set_effort", Effort: &empty}))
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(encoded, &payload); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		request := payload["request"].(map[string]any)
+		value, exists := request["effort"]
+		if !exists || value != "" {
+			t.Fatalf("request[effort] = %#v (exists=%v), want empty string", value, exists)
+		}
+	})
+
+	t.Run("non-empty effort is serialized", func(t *testing.T) {
+		high := "high"
+		encoded, err := json.Marshal(NewControlRequestEnvelope("req-3", ControlRequest{Subtype: "set_effort", Effort: &high}))
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(encoded, &payload); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		request := payload["request"].(map[string]any)
+		if got := request["effort"]; got != "high" {
+			t.Fatalf("request[effort] = %#v, want high", got)
+		}
+	})
+}
+
 func TestControlEnvelopeConstructors(t *testing.T) {
 	request := NewControlRequestEnvelope("request-1", ControlRequest{Subtype: "initialize"})
 	if request.Type != "control_request" || request.RequestID != "request-1" || request.Request.Subtype != "initialize" {

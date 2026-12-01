@@ -145,6 +145,7 @@ func fingerprintResolvedOptions(o resolvedOptions) OptionsFingerprint {
 		"permission_mode":      string(o.PermissionMode),
 		"model":                o.Model,
 		"max_thinking_tokens":  o.MaxThinkingTokens,
+		"effort":               o.Effort,
 		"mcp_servers_digest":   mcpServers,
 		"allow_skip_at_launch": o.AllowsDangerouslySkipPermissions(),
 	})

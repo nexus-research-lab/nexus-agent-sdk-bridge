@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -335,6 +336,16 @@ const (
 	// EffortLevelMax 表示最大推理强度。
 	EffortLevelMax EffortLevel = "max"
 )
+
+// ParseEffortLevel 把宿主输入归一化为 EffortLevel；空串表示回到模型默认值。
+func ParseEffortLevel(raw string) (EffortLevel, error) {
+	switch level := EffortLevel(strings.ToLower(strings.TrimSpace(raw))); level {
+	case "", EffortLevelLow, EffortLevelMedium, EffortLevelHigh, EffortLevelXHigh, EffortLevelMax:
+		return level, nil
+	default:
+		return "", fmt.Errorf("client: unsupported effort level %q", raw)
+	}
+}
 
 // OutputFormatType 表示结构化输出类型。
 type OutputFormatType string

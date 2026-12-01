@@ -55,6 +55,9 @@ func (c *sessionCore) reconfigure(ctx context.Context, options Options) error {
 	if committed.Runtime.MaxThinkingTokens <= 0 {
 		committed.Runtime.MaxThinkingTokens = currentOptions.Runtime.MaxThinkingTokens
 	}
+	if committed.Runtime.Effort == "" {
+		committed.Runtime.Effort = currentOptions.Runtime.Effort
+	}
 	c.setOptions(committed)
 	return nil
 }
