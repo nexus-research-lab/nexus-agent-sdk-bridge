@@ -413,9 +413,6 @@ const (
 	processFileCheckpointingEnv = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 	processOAuthRefreshEnv      = "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"
 
-	nxsAPIClearToolResultsEnvName               = "NEXUS_API_CLEAR_TOOL_RESULTS"
-	nxsAPIClearToolUsesEnvName                  = "NEXUS_API_CLEAR_TOOL_USES"
-	nxsAPILocalClearToolHistoryEnvName          = "NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY"
 	nxsAgentSDKDiagnosticsEnvName               = "NEXUS_AGENT_SDK_DIAGNOSTICS"
 	nxsAgentSDKDiagnosticsStreamProgressEnvName = "NEXUS_AGENT_SDK_DIAGNOSTICS_STREAM_PROGRESS"
 	nxsAgentSDKDebugEnvName                     = "NEXUS_AGENT_SDK_DEBUG"
@@ -512,13 +509,6 @@ func buildProcessTransportUnsetEnv(o resolvedOptions) []string {
 func applyNXSRuntimeDefaultEnv(env map[string]string, o resolvedOptions) {
 	if normalizedRuntimeKind(o.RuntimeKind) != RuntimeNXS {
 		return
-	}
-	// 未使用结构化 RuntimeConfig 时保留对旧版 nxs 的工具历史清理默认值兼容；
-	// 启用 RuntimeConfig 后由新版 nxs 自身默认与 initialize.runtime_config 承接。
-	if o.RuntimeConfig == nil {
-		setDefaultProcessEnv(env, nxsAPIClearToolResultsEnvName, "1")
-		setDefaultProcessEnv(env, nxsAPIClearToolUsesEnvName, "1")
-		setDefaultProcessEnv(env, nxsAPILocalClearToolHistoryEnvName, "1")
 	}
 	if o.RuntimeConfig == nil || o.RuntimeConfig.Diagnostics == nil || o.RuntimeConfig.Diagnostics.StreamProgress == nil {
 		setDefaultProcessEnv(env, nxsAgentSDKDiagnosticsStreamProgressEnvName, "0")

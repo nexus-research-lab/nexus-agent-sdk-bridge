@@ -80,9 +80,6 @@ func TestOptionsWithRuntimeNXSResolvesCommandPath(t *testing.T) {
 func TestOptionsWithRuntimeNXSInjectsDefaultEnv(t *testing.T) {
 	config := NewOptions().WithRuntime(RuntimeNXS).WithCLIPath("nxs").processConfig()
 	want := map[string]string{
-		nxsAPIClearToolResultsEnvName:               "1",
-		nxsAPIClearToolUsesEnvName:                  "1",
-		nxsAPILocalClearToolHistoryEnvName:          "1",
 		nxsAgentSDKDiagnosticsStreamProgressEnvName: "0",
 	}
 	for key, value := range want {
@@ -112,17 +109,14 @@ func TestOptionsWithRuntimeNXSInjectsDefaultEnv(t *testing.T) {
 		}
 	}
 
-	// 启用结构化 RuntimeConfig 时，工具历史默认由 nxs 自身与 initialize 承接，不再注入旧版默认 env。
-	structured := NewOptions().WithRuntime(RuntimeNXS).WithCLIPath("nxs").
-		WithRuntimeConfig(&RuntimeConfig{Version: 1}).
-		processConfig()
+	// 工具历史清理默认值由 nxs 自身承接，bridge 不再注入。
 	for _, key := range []string{
-		nxsAPIClearToolResultsEnvName,
-		nxsAPIClearToolUsesEnvName,
-		nxsAPILocalClearToolHistoryEnvName,
+		"NEXUS_API_CLEAR_TOOL_RESULTS",
+		"NEXUS_API_CLEAR_TOOL_USES",
+		"NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY",
 	} {
-		if _, exists := structured.Env[key]; exists {
-			t.Fatalf("structured RuntimeConfig should not inject legacy %s default: %+v", key, structured.Env)
+		if _, exists := config.Env[key]; exists {
+			t.Fatalf("bridge should not inject %s: %+v", key, config.Env)
 		}
 	}
 }
@@ -214,8 +208,8 @@ func TestOptionsWithRuntimeNXSAllowsDefaultEnvOverride(t *testing.T) {
 		WithCLIPath("nxs").
 		WithEnv(map[string]string{
 			"NEXUS_CACHED_MICROCOMPACT":                 "0",
-			nxsAPIClearToolResultsEnvName:               "",
-			nxsAPILocalClearToolHistoryEnvName:          "0",
+			"NEXUS_API_CLEAR_TOOL_RESULTS":              "",
+			"NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY":        "0",
 			"NEXUS_PROMPT_CACHE_1H_ELIGIBLE":            "0",
 			"NEXUS_PROMPT_CACHE_1H_ALLOWLIST":           "agent:*",
 			nxsAgentSDKDiagnosticsEnvName:               "stderr",
@@ -223,8 +217,8 @@ func TestOptionsWithRuntimeNXSAllowsDefaultEnvOverride(t *testing.T) {
 		}).
 		processConfig()
 	if config.Env["NEXUS_CACHED_MICROCOMPACT"] != "0" ||
-		config.Env[nxsAPIClearToolResultsEnvName] != "" ||
-		config.Env[nxsAPILocalClearToolHistoryEnvName] != "0" ||
+		config.Env["NEXUS_API_CLEAR_TOOL_RESULTS"] != "" ||
+		config.Env["NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY"] != "0" ||
 		config.Env["NEXUS_PROMPT_CACHE_1H_ELIGIBLE"] != "0" ||
 		config.Env["NEXUS_PROMPT_CACHE_1H_ALLOWLIST"] != "agent:*" ||
 		config.Env[nxsAgentSDKDiagnosticsEnvName] != "stderr" ||
@@ -233,9 +227,6 @@ func TestOptionsWithRuntimeNXSAllowsDefaultEnvOverride(t *testing.T) {
 	}
 	if stringSliceContains(config.UnsetEnv, nxsAgentSDKDiagnosticsEnvName) {
 		t.Fatalf("explicitly overridden %s should not be in UnsetEnv: %+v", nxsAgentSDKDiagnosticsEnvName, config.UnsetEnv)
-	}
-	if config.Env[nxsAPIClearToolUsesEnvName] != "1" {
-		t.Fatalf("nxs tool use clear default missing: %+v", config.Env)
 	}
 }
 

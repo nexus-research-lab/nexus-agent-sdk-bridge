@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
@@ -79,92 +80,18 @@ type RuntimeDiagnosticsConfig struct {
 }
 
 // Clone 深拷贝 RuntimeConfig，避免调用方后续修改污染会话快照。
+// 经 JSON 往返实现，新增字段无需同步维护拷贝逻辑。
 func (c *RuntimeConfig) Clone() *RuntimeConfig {
 	if c == nil {
 		return nil
 	}
-	copyBool := func(v *bool) *bool {
-		if v == nil {
-			return nil
-		}
-		out := *v
-		return &out
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		panic(fmt.Sprintf("protocol: clone runtime config: %v", err))
 	}
-	copyInt := func(v *int) *int {
-		if v == nil {
-			return nil
-		}
-		out := *v
-		return &out
-	}
-	copyString := func(v *string) *string {
-		if v == nil {
-			return nil
-		}
-		out := *v
-		return &out
-	}
-	result := &RuntimeConfig{Version: c.Version}
-	if c.ModelMetadata != nil {
-		result.ModelMetadata = &RuntimeModelMetadataConfig{
-			ContextWindow:         copyInt(c.ModelMetadata.ContextWindow),
-			MaxOutputTokens:       copyInt(c.ModelMetadata.MaxOutputTokens),
-			SupportsVision:        copyBool(c.ModelMetadata.SupportsVision),
-			MultimodalUserContent: copyBool(c.ModelMetadata.MultimodalUserContent),
-			MultimodalToolResult:  copyBool(c.ModelMetadata.MultimodalToolResult),
-			RemoteImageURL:        copyBool(c.ModelMetadata.RemoteImageURL),
-			SubagentModel:         copyString(c.ModelMetadata.SubagentModel),
-			BackgroundModel:       copyString(c.ModelMetadata.BackgroundModel),
-			PlanModel:             copyString(c.ModelMetadata.PlanModel),
-		}
-	}
-	if c.ContextAndCache != nil {
-		result.ContextAndCache = &RuntimeContextCacheConfig{
-			AutoCompactPctOverride:     copyInt(c.ContextAndCache.AutoCompactPctOverride),
-			APIClearToolResults:        copyBool(c.ContextAndCache.APIClearToolResults),
-			APIClearToolUses:           copyBool(c.ContextAndCache.APIClearToolUses),
-			APILocalClearToolHistory:   copyBool(c.ContextAndCache.APILocalClearToolHistory),
-			PromptCache1hAllowlist:     copyString(c.ContextAndCache.PromptCache1hAllowlist),
-			CachedMicrocompact:         copyBool(c.ContextAndCache.CachedMicrocompact),
-			OpenAIPromptCache:          copyBool(c.ContextAndCache.OpenAIPromptCache),
-			OpenAIPromptCacheMode:      copyString(c.ContextAndCache.OpenAIPromptCacheMode),
-			OpenAIPromptCacheTTL:       copyString(c.ContextAndCache.OpenAIPromptCacheTTL),
-			OpenAIPromptCacheRetention: copyString(c.ContextAndCache.OpenAIPromptCacheRetention),
-		}
-	}
-	if c.Memory != nil {
-		result.Memory = &RuntimeMemoryConfig{
-			AutoMemoryExtraction: copyBool(c.Memory.AutoMemoryExtraction),
-			AutoDream:            copyBool(c.Memory.AutoDream),
-			AutoDreamWakeMode:    copyString(c.Memory.AutoDreamWakeMode),
-		}
-	}
-	if c.InstructionsAndTools != nil {
-		var files *[]string
-		if c.InstructionsAndTools.WorkspaceInstructionFiles != nil {
-			cloned := append([]string(nil), (*c.InstructionsAndTools.WorkspaceInstructionFiles)...)
-			files = &cloned
-		}
-		var webSearch json.RawMessage
-		if len(c.InstructionsAndTools.WebSearch) > 0 {
-			webSearch = append(json.RawMessage(nil), c.InstructionsAndTools.WebSearch...)
-		}
-		result.InstructionsAndTools = &RuntimeInstructionsToolsConfig{
-			DisableProjectInstructions: copyBool(c.InstructionsAndTools.DisableProjectInstructions),
-			WorkspaceInstructionFiles:  files,
-			EnableToolSearch:           copyBool(c.InstructionsAndTools.EnableToolSearch),
-			HostSubagentControl:        copyBool(c.InstructionsAndTools.HostSubagentControl),
-			UsePowerShellTool:          copyBool(c.InstructionsAndTools.UsePowerShellTool),
-			WebSearch:                  webSearch,
-		}
-	}
-	if c.Diagnostics != nil {
-		result.Diagnostics = &RuntimeDiagnosticsConfig{
-			TraceJSONL:        copyBool(c.Diagnostics.TraceJSONL),
-			StderrDiagnostics: copyBool(c.Diagnostics.StderrDiagnostics),
-			StreamProgress:    copyBool(c.Diagnostics.StreamProgress),
-			ProviderDebugBody: copyString(c.Diagnostics.ProviderDebugBody),
-		}
+	result := &RuntimeConfig{}
+	if err := json.Unmarshal(encoded, result); err != nil {
+		panic(fmt.Sprintf("protocol: clone runtime config: %v", err))
 	}
 	return result
 }

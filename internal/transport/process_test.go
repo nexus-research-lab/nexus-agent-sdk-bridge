@@ -774,15 +774,15 @@ func TestRedactDiagnosticArgs(t *testing.T) {
 		"--debug-file=/tmp/debug.log",
 		"--model", "claude-sonnet",
 	}
-	redacted := redactDiagnosticArgs(args)
+	redacted := RedactDiagnosticArgs(args)
 	joined := strings.Join(redacted, " ")
 	for _, forbidden := range []string{"secret system prompt", "token", "/Users/alice/private", "/tmp/debug.log"} {
 		if strings.Contains(joined, forbidden) {
-			t.Fatalf("redactDiagnosticArgs leaked %q: %#v", forbidden, redacted)
+			t.Fatalf("RedactDiagnosticArgs leaked %q: %#v", forbidden, redacted)
 		}
 	}
 	if !strings.Contains(joined, "--model claude-sonnet") || !strings.Contains(joined, "--output-format stream-json") {
-		t.Fatalf("redactDiagnosticArgs stripped safe args: %#v", redacted)
+		t.Fatalf("RedactDiagnosticArgs stripped safe args: %#v", redacted)
 	}
 }
 

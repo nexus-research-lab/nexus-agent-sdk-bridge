@@ -370,7 +370,7 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 		"command_path": command.path,
 		"cwd":          m.config.CWD,
 		"pid":          cmd.Process.Pid,
-		"args":         redactDiagnosticArgs(m.config.Args),
+		"args":         RedactDiagnosticArgs(m.config.Args),
 	}
 	if !strings.EqualFold(command.path, command.executable) {
 		attributes["launcher_path"] = command.executable
@@ -1428,9 +1428,9 @@ func minimalInheritedEnvironmentKey(key string, platform string) bool {
 	}
 }
 
-// redactDiagnosticArgs 在发出 process_start 诊断事件前脱敏敏感参数值，
+// RedactDiagnosticArgs 在发出 process_start 诊断事件前脱敏敏感参数值，
 // 防止 system prompt、settings JSON、MCP 配置或目录路径进入日志。
-func redactDiagnosticArgs(args []string) []string {
+func RedactDiagnosticArgs(args []string) []string {
 	if len(args) == 0 {
 		return nil
 	}
@@ -1443,7 +1443,7 @@ func redactDiagnosticArgs(args []string) []string {
 			flagName = strings.TrimSpace(flagName[:eq])
 			hasInline = true
 		}
-		if diagnosticArgValueShouldBeRedacted(flagName) {
+		if DiagnosticArgValueShouldBeRedacted(flagName) {
 			if hasInline {
 				result = append(result, flagName+"=<redacted>")
 				continue
@@ -1460,7 +1460,9 @@ func redactDiagnosticArgs(args []string) []string {
 	return result
 }
 
-func diagnosticArgValueShouldBeRedacted(flag string) bool {
+// DiagnosticArgValueShouldBeRedacted 是启动参数脱敏名单的唯一来源，供快照与诊断共用。
+func DiagnosticArgValueShouldBeRedacted(flag string) bool {
+	flag = strings.TrimSpace(flag)
 	switch flag {
 	case "--system-prompt",
 		"--append-system-prompt",

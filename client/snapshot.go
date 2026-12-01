@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 )
 
 // RuntimeLaunchSnapshot 表示脱敏后的 runtime 启动快照。
@@ -68,7 +70,7 @@ func (o Options) RuntimeLaunchSnapshot() (RuntimeLaunchSnapshot, error) {
 		RuntimeKind:        resolved.RuntimeKind,
 		Transport:          "process",
 		CommandPath:        config.CommandPath,
-		Args:               redactRuntimeLaunchArgs(config.Args),
+		Args:               transport.RedactDiagnosticArgs(config.Args),
 		ArgFingerprint:     digestValue(config.Args),
 		CWD:                strings.TrimSpace(config.CWD),
 		User:               strings.TrimSpace(config.User),
@@ -220,53 +222,6 @@ func runtimeLaunchFingerprintPayload(o resolvedOptions) map[string]any {
 		}
 	}
 	return payload
-}
-
-func redactRuntimeLaunchArgs(args []string) []string {
-	result := make([]string, 0, len(args))
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		flagName, hasInlineValue := splitRuntimeArg(arg)
-		if runtimeArgValueShouldBeRedacted(flagName) {
-			if hasInlineValue {
-				result = append(result, flagName+"=<redacted>")
-				continue
-			}
-			result = append(result, arg)
-			if index+1 < len(args) {
-				result = append(result, "<redacted>")
-				index++
-			}
-			continue
-		}
-		result = append(result, arg)
-	}
-	return result
-}
-
-func splitRuntimeArg(arg string) (string, bool) {
-	trimmed := strings.TrimSpace(arg)
-	if equalIndex := strings.Index(trimmed, "="); equalIndex >= 0 {
-		return strings.TrimSpace(trimmed[:equalIndex]), true
-	}
-	return trimmed, false
-}
-
-func runtimeArgValueShouldBeRedacted(arg string) bool {
-	switch strings.TrimSpace(arg) {
-	case "--system-prompt",
-		"--append-system-prompt",
-		"--system-prompt-file",
-		"--append-system-prompt-file",
-		"--settings",
-		"--mcp-config",
-		"--json-schema",
-		"--add-dir",
-		"--debug-file":
-		return true
-	default:
-		return false
-	}
 }
 
 func partitionSortedStringMapKeys(input map[string]string) (nonEmpty []string, empty []string) {
