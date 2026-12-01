@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
@@ -162,13 +164,24 @@ type sessionStreams struct {
 	readClaimed         bool // 连接锁保护；Start 受理后，读取循环或启动失败路径负责关闭 readDone。
 	closeState          *sessionCloseState
 	firstResult         chan struct{}
+	runEnded            chan struct{}
 	initialSessionReady chan struct{}
 	inputClosed         chan struct{}
+
+	runMu          sync.Mutex
+	resultReceived bool
+	sessionState   string
+	inflightTasks  map[string]struct{}
+	runEndTimer    *time.Timer
+	runEndTimerGen uint64
+	runEndedClosed bool
 
 	inputCloseOnce   sync.Once
 	firstResultOnce  sync.Once
 	sessionReadyOnce sync.Once
 }
+
+const defaultRunEndCeiling = 15 * time.Second
 
 // sessionCloseState 只属于创建它的 streams 代际。迟到的 Close 完成只写
 // 自己的状态，不能污染重建后的新会话。
@@ -187,8 +200,10 @@ func newSessionStreams(buffer int) *sessionStreams {
 		readStop:            make(chan struct{}),
 		readDone:            make(chan struct{}),
 		firstResult:         make(chan struct{}),
+		runEnded:            make(chan struct{}),
 		initialSessionReady: make(chan struct{}),
 		inputClosed:         make(chan struct{}),
+		inflightTasks:       map[string]struct{}{},
 	}
 }
 
@@ -231,6 +246,122 @@ func (s *sessionStreams) signalInitialSessionReady() {
 
 func (s *sessionStreams) closeInputOnce(fn func()) {
 	s.inputCloseOnce.Do(fn)
+}
+
+// observeRunLifecycleMessage 跟踪后台任务与 session_state_changed，
+// 避免一次性 Query 在仍有后台子任务或会话仍在运行时提前关闭 stdin；
+// 同时用有界 ceiling 防止流无限期挂起。
+func (s *sessionStreams) observeRunLifecycleMessage(message protocol.ReceivedMessage, ceiling time.Duration) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.runEndedClosed {
+		return
+	}
+
+	if started := taskStartedFromMessage(message); started != nil {
+		if taskID := strings.TrimSpace(started.TaskID); taskID != "" && isDeferringTaskType(started.TaskType) {
+			s.inflightTasks[taskID] = struct{}{}
+		}
+	}
+	if notif := taskNotificationFromMessage(message); notif != nil {
+		if taskID := strings.TrimSpace(notif.TaskID); taskID != "" {
+			delete(s.inflightTasks, taskID)
+		}
+	}
+	if message.Type == protocol.MessageTypeSystem && message.Subtype == "session_state_changed" {
+		if rawState, ok := message.Raw["state"].(string); ok {
+			s.sessionState = strings.ToLower(strings.TrimSpace(rawState))
+		}
+	}
+	if message.Type == protocol.MessageTypeAssistant || message.Type == protocol.MessageTypeStreamEvent {
+		// 新一轮已经开始，解除旧的空闲等待计时器，等本轮 result 到达再评估。
+		s.cancelRunEndTimerLocked()
+		s.resultReceived = false
+		return
+	}
+	if message.Type == protocol.MessageTypeResult {
+		s.resultReceived = true
+	}
+	if !s.resultReceived {
+		return
+	}
+	if len(s.inflightTasks) == 0 && s.sessionState != "running" {
+		s.finishRunLocked()
+		return
+	}
+	s.armRunEndTimerLocked(ceiling)
+}
+
+func (s *sessionStreams) stopRunEndTimer() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.cancelRunEndTimerLocked()
+}
+
+func (s *sessionStreams) armRunEndTimerLocked(ceiling time.Duration) {
+	if s.runEndTimer != nil {
+		return
+	}
+	if ceiling <= 0 {
+		ceiling = defaultRunEndCeiling
+	}
+	s.runEndTimerGen++
+	gen := s.runEndTimerGen
+	s.runEndTimer = time.AfterFunc(ceiling, func() {
+		s.runMu.Lock()
+		defer s.runMu.Unlock()
+		if s.runEndedClosed || s.runEndTimerGen != gen {
+			return
+		}
+		s.finishRunLocked()
+	})
+}
+
+func (s *sessionStreams) cancelRunEndTimerLocked() {
+	s.runEndTimerGen++
+	if s.runEndTimer != nil {
+		s.runEndTimer.Stop()
+		s.runEndTimer = nil
+	}
+}
+
+func (s *sessionStreams) finishRunLocked() {
+	if s.runEndedClosed {
+		return
+	}
+	s.cancelRunEndTimerLocked()
+	s.runEndedClosed = true
+	close(s.runEnded)
+}
+
+func taskStartedFromMessage(message protocol.ReceivedMessage) *protocol.TaskStartedMessage {
+	if message.TaskStarted != nil {
+		return message.TaskStarted
+	}
+	if message.System != nil {
+		return message.System.TaskStarted
+	}
+	return nil
+}
+
+func taskNotificationFromMessage(message protocol.ReceivedMessage) *protocol.TaskNotificationMessage {
+	if message.TaskNotification != nil {
+		return message.TaskNotification
+	}
+	if message.System != nil {
+		return message.System.TaskNotification
+	}
+	return nil
+}
+
+// isDeferringTaskType 识别在主轮 result 后仍可能经 stdin 发起控制请求的后台任务类型。
+func isDeferringTaskType(taskType string) bool {
+	switch strings.ToLower(strings.TrimSpace(taskType)) {
+	case "", "local_agent", "remote_agent", "in_process_teammate", "local_workflow", "local_bash":
+		return true
+	default:
+		return false
+	}
 }
 
 type controlWaitResult struct {

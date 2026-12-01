@@ -620,3 +620,22 @@ func (o Options) WithDebugFile(path string) Options {
 	}
 	return o
 }
+
+// WithTraceContext 设置跨进程传播的 W3C Trace Context（TRACEPARENT / TRACESTATE）。
+func (o Options) WithTraceContext(traceContext TraceContext) Options {
+	copied := traceContext
+	o.TraceContext = &copied
+	return o
+}
+
+// WithVerbatimPrompts 开启后为所有出站 user 消息自动附加 client_composed=true。
+func (o Options) WithVerbatimPrompts(enabled bool) Options {
+	o.Runtime.VerbatimPrompts = enabled
+	return o
+}
+
+// WithRunEndCeiling 设置一次性 Query 在 result 到达后等待后台任务/会话进入 idle 的最长上限。
+func (o Options) WithRunEndCeiling(ceiling time.Duration) Options {
+	o.Runtime.RunEndCeiling = ceiling
+	return o
+}

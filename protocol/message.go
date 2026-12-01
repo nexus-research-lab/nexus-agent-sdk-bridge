@@ -417,6 +417,7 @@ type OutboundMessageOptions struct {
 	ToolAccess      string            `json:"tool_access,omitempty"`
 	MaxOutputTokens int               `json:"max_output_tokens,omitempty"`
 	SkipAutoMemory  bool              `json:"skip_auto_memory,omitempty"`
+	ClientComposed  bool              `json:"client_composed,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 }
 
@@ -759,6 +760,9 @@ func ApplyOutboundMessageOptions(payload map[string]any, options OutboundMessage
 	}
 	if options.SkipAutoMemory {
 		result["skip_auto_memory"] = true
+	}
+	if options.ClientComposed {
+		result["client_composed"] = true
 	}
 	if len(options.Metadata) > 0 {
 		result["metadata"] = jsonvalue.CloneStringMap(options.Metadata)

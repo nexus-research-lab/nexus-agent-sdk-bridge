@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file.
 
 - Add running input: with `client.CapabilityRunningInput` (`running_input_v1`) negotiated, `Session.SendRunningInput` sends a `user` message with an `input_id` to the running turn without starting a new one. The runtime adds it before the next model request and acknowledges it with the new `system/input_consumed` message (`SystemMessage.InputConsumed`). Input not acknowledged before the turn's result was not consumed and is discarded by the runtime; the host keeps it for redelivery. nxs is offered the capability during initialization; Claude Code does not advertise it.
 - Add first-class child-process environment isolation (`Options.EnvInheritance` with `EnvInheritDefault` / `EnvInheritMinimal` / `EnvInheritNone` and `Options.UnsetEnv` via `WithEnvInheritance` / `WithUnsetEnv` / `AddUnsetEnv`) and structured `initialize` configuration (`client.CapabilityRuntimeConfig` / `runtime_config_v1` with `Options.RuntimeConfig` / `WithRuntimeConfig`). Both are reflected in `OptionsFingerprint` (`ProcessEnv`, `RestartSensitive`, `Launch`) and `RuntimeLaunchSnapshot` (`EnvInheritance`, `EmptyEnvKeys`, `UnsetEnvKeys`).
+- Add zero-dependency W3C Trace Context propagation (`Options.TraceContext` / `WithTraceContext`) while scrubbing stale ambient `TRACEPARENT`/`TRACESTATE` from inherited host environments, `OutboundMessageOptions.ClientComposed` + `Options.Runtime.VerbatimPrompts` (`WithVerbatimPrompts`) to stamp `client_composed: true` on host-composed prompts, `ShadowedPermissionTools` lint + `permission_handler_shadowed` connect diagnostic, and bounded one-shot run-end coordination (`Options.Runtime.RunEndCeiling` / `WithRunEndCeiling`) honoring in-flight background tasks and `session_state_changed`.
 
 ### Changed
 
@@ -18,6 +19,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Fix `resultErrorText` precedence so error results with `subtype: "success"` surface `result` text (or `"unknown error"`) instead of reporting `"success"`.
+- Bind dash-leading CLI option values with `--flag=value` and validate `ExtraArgs` / `ExtraBoolArgs` flag names to prevent argument injection.
+- Require runtime restart in `Session.Reconfigure` when `RuntimeConfig` (`RestartReasonRuntimeConfigChanged`), `EnvInheritance`, `UnsetEnv`, or `TraceContext` (`RestartReasonProcessEnvChanged`) changes.
 - Report the intended output-limit error in `nxs.RuntimeInspector.SandboxStatus` when `--sandbox-status` output exceeds 16 KiB instead of masking it behind the generic unavailable error.
 - Fix `ProcessManager` `WriteJSON` + `Close` deadlock on full stdin pipes, synchronize `Start`/`Close`/`Wait`/`ReadJSON` so `Wait` does not truncate buffered stdout, preserve `*ProcessCleanupError` and caller cancellation across kill failures and version probes, detect `--settings=<value>` overrides, and scrub `_PRIVATE_KEY`/`SSH_AUTH_SOCK` from CLI probes.
 - Harden `DirectConnectManager`: raise WebSocket read limit to match `MaxBufferSize` (default 1 MiB), synchronize `Start`/`Close` against closed-channel races, persist `Close` errors across repeated calls, escape session IDs and bound `DELETE` / write / error-body timeouts, flush trailing partial JSON on EOF, and surface JSON decode errors.

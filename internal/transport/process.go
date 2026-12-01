@@ -1351,7 +1351,10 @@ func buildEnvironmentForPlatformWithPolicy(
 			if inheritedProcessEnvironmentSecretKey(key) {
 				continue
 			}
-			if processEnvironmentKey(key, platform) == processEnvironmentKey("CLAUDECODE", platform) {
+			normalizedKey := processEnvironmentKey(key, platform)
+			if normalizedKey == processEnvironmentKey("CLAUDECODE", platform) ||
+				normalizedKey == processEnvironmentKey("TRACEPARENT", platform) ||
+				normalizedKey == processEnvironmentKey("TRACESTATE", platform) {
 				continue
 			}
 			if inheritance == EnvInheritMinimal && !minimalInheritedEnvironmentKey(key, platform) {
