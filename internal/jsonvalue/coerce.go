@@ -34,11 +34,6 @@ func BoolValue(value any) bool {
 	}
 }
 
-func BoolValueStrict(value any) bool {
-	typed, ok := value.(bool)
-	return ok && typed
-}
-
 func IntValue(value any) int {
 	switch typed := value.(type) {
 	case int:
@@ -58,9 +53,6 @@ func IntValue(value any) int {
 	case json.Number:
 		if parsed, err := typed.Int64(); err == nil {
 			return int(parsed)
-		}
-		if parsed, err := strconv.Atoi(typed.String()); err == nil {
-			return parsed
 		}
 		return 0
 	default:
@@ -112,7 +104,6 @@ func IntValueStrict(value any) (int, bool) {
 		return 0, false
 	}
 }
-
 func Int64Value(value any) (int64, bool) {
 	switch typed := value.(type) {
 	case int:
@@ -189,15 +180,6 @@ func TrimmedStringValue(value any) string {
 	return strings.TrimSpace(StringValue(value))
 }
 
-func FirstNonEmptyTrimmedString(values ...any) string {
-	for _, value := range values {
-		if text := TrimmedStringValue(value); text != "" {
-			return text
-		}
-	}
-	return ""
-}
-
 func StringPointer(value any) *string {
 	text := StringValue(value)
 	if text == "" {
@@ -221,25 +203,6 @@ func IntPointer(value any) *int {
 	}
 	parsed := IntValue(value)
 	return &parsed
-}
-
-func FirstNonZeroInt(values ...any) int {
-	for _, value := range values {
-		if parsed := IntValue(value); parsed != 0 {
-			return parsed
-		}
-	}
-	return 0
-}
-
-func FirstNonNilInt(values ...any) int {
-	for _, value := range values {
-		if value == nil {
-			continue
-		}
-		return IntValue(value)
-	}
-	return 0
 }
 
 func FirstNonNilIntPointer(values ...any) *int {

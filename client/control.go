@@ -255,48 +255,24 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		Subtype: "initialize",
 	}
 	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
-		request.ProtocolCapabilities = []string{
+		capabilities := make([]string, 0, 5+len(nxsSandboxCapabilitySpecs))
+		capabilities = append(capabilities,
 			hookResponseAckProtocolCapability,
 			subagentControlProtocolCapability,
 			messageExecutionPolicyProtocolCapability,
 			runningInputProtocolCapability,
 			autoReviewProtocolCapability,
-			requiredSandboxProtocolCapability,
-			sandboxFileToolsProtocolCapability,
-			sandboxSearchToolsProtocolCapability,
-			sandboxMediaFilesProtocolCapability,
-			sandboxMediaNetworkProtocolCapability,
-			sandboxMCPNetworkProtocolCapability,
-			sandboxMCPHelpersProtocolCapability,
-			sandboxMCPStdioProtocolCapability,
-			sandboxNotebookFilesProtocolCapability,
-			sandboxSkillFilesProtocolCapability,
-			sandboxContextFilesProtocolCapability,
-			sandboxProjectFilesProtocolCapability,
-			sandboxManagedPolicyProtocolCapability,
-			sandboxSettingsFilesProtocolCapability,
-			sandboxSettingsWritesProtocolCapability,
-			sandboxResourcesProtocolCapability,
+		)
+		for _, spec := range nxsSandboxCapabilitySpecs {
+			capabilities = append(capabilities, spec.protocolCapability)
 		}
+		request.ProtocolCapabilities = capabilities
 	}
 
 	if opts.Sandbox != nil && opts.Sandbox.RequireSandbox {
-		request.RequiredSandbox = true
-		request.RequiredSandboxFileTools = opts.Sandbox.RequireFileTools
-		request.RequiredSandboxSearchTools = opts.Sandbox.RequireSearchTools
-		request.RequiredSandboxMediaFiles = opts.Sandbox.RequireMediaFiles
-		request.RequiredSandboxMediaNetwork = opts.Sandbox.RequireMediaNetwork
-		request.RequiredSandboxMCPNetwork = opts.Sandbox.RequireMCPNetwork
-		request.RequiredSandboxMCPHelpers = opts.Sandbox.RequireMCPHelpers
-		request.RequiredSandboxMCPStdio = opts.Sandbox.RequireMCPStdio
-		request.RequiredSandboxNotebookFiles = opts.Sandbox.RequireNotebookFiles
-		request.RequiredSandboxSkillFiles = opts.Sandbox.RequireSkillFiles
-		request.RequiredSandboxContextFiles = opts.Sandbox.RequireContextFiles
-		request.RequiredSandboxProjectFiles = opts.Sandbox.RequireProjectFiles
-		request.RequiredSandboxManagedPolicy = opts.Sandbox.RequireManagedPolicy
-		request.RequiredSandboxSettingsFiles = opts.Sandbox.RequireSettingsFiles
-		request.RequiredSandboxSettingsWrites = opts.Sandbox.RequireSettingsWrites
-		request.RequiredSandboxResources = opts.Sandbox.Resources
+		for _, spec := range nxsSandboxCapabilitySpecs {
+			spec.applyInit(&request, opts.Sandbox)
+		}
 		request.SandboxPolicy = sandboxSettingsMap(opts.Sandbox)
 	}
 

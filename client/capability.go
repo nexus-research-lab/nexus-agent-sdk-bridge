@@ -110,38 +110,6 @@ func (c *sessionCore) supports(capability Capability) bool {
 		return kind == RuntimeNXS
 	case CapabilityUpdateEnvironment:
 		return kind == RuntimeNXS
-	case CapabilityRequiredSandbox:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, requiredSandboxProtocolCapability)
-	case CapabilitySandboxFileTools:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxFileToolsProtocolCapability)
-	case CapabilitySandboxSearchTools:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSearchToolsProtocolCapability)
-	case CapabilitySandboxMCPNetwork:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPNetworkProtocolCapability)
-	case CapabilitySandboxMCPHelpers:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPHelpersProtocolCapability)
-	case CapabilitySandboxMCPStdio:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMCPStdioProtocolCapability)
-	case CapabilitySandboxMediaNetwork:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaNetworkProtocolCapability)
-	case CapabilitySandboxMediaFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxMediaFilesProtocolCapability)
-	case CapabilitySandboxNotebookFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxNotebookFilesProtocolCapability)
-	case CapabilitySandboxSkillFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSkillFilesProtocolCapability)
-	case CapabilitySandboxContextFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxContextFilesProtocolCapability)
-	case CapabilitySandboxProjectFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxProjectFilesProtocolCapability)
-	case CapabilitySandboxManagedPolicy:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxManagedPolicyProtocolCapability)
-	case CapabilitySandboxSettingsFiles:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsFilesProtocolCapability)
-	case CapabilitySandboxSettingsWrites:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxSettingsWritesProtocolCapability)
-	case CapabilitySandboxResources:
-		return kind == RuntimeNXS && slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, sandboxResourcesProtocolCapability)
 	case CapabilityClaudeRestricted:
 		return kind == RuntimeClaude && claudeRestrictedRequired(opts)
 	case CapabilityClaudeNativeSandbox:
@@ -164,6 +132,10 @@ func (c *sessionCore) supports(capability Capability) bool {
 	case CapabilityRunningInput:
 		return slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runningInputProtocolCapability)
 	default:
+		if protocolCapability, ok := nxsSandboxProtocolCapability(capability); ok {
+			return kind == RuntimeNXS &&
+				slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, protocolCapability)
+		}
 		return false
 	}
 }

@@ -221,23 +221,63 @@ must not trigger automatic replay of a spawn whose result is unknown. The bridge
 does not add an Agent tool, CLI shim, durable mutation receipt or recursive child
 capability. Older nxs versions and Claude Code report unsupported capability.
 
-## nxs 自动权限审核
+## nxs automatic permission review
 
-产品预设 `permission_mode=auto` 组合基础权限检查与独立模型审核，不等同于 `acceptEdits` 或完全访问。静态 deny 优先；显式 ask、用户提问、配置授权与尚未支持审核的工具保留人工处理。当前审核覆盖 Bash、PowerShell、Read、Write、Edit、NotebookEdit、Glob、Grep、WebFetch、WebSearch 的未决请求；MCP、领域命令和子 Agent 授权仍走宿主。
+The `permission_mode=auto` preset combines baseline permission checks with an
+independent model review; it is neither `acceptEdits` nor full access. Static
+deny rules still take precedence; explicit ask rules, user prompts, config
+authorizations, and tools without review support remain human-reviewed. Current
+coverage handles unresolved Bash, PowerShell, Read, Write, Edit, NotebookEdit,
+Glob, Grep, WebFetch, and WebSearch requests; MCP, domain commands, and
+subagent authorizations stay with the host.
 
-审核由 SDK runtime 使用当前 Provider/模型发起独立无工具请求。输入只保留真人文字、历史工具调用参数、已加载的项目规范与准确操作参数。工具返回、助手自述、思考和 synthetic/meta 消息不进入审核；项目规范只提供约束，不替代真人授权。规则禁止高风险自动允许。只有低风险且授权中/高，或中风险且授权高的结构化结果可以一次性放行；不会改写参数或保存 allow 规则。显式破坏性警告直接转人工。
+The SDK runtime issues an independent tool-less review request using the active
+Provider/model. The review input keeps only human text, historical tool call
+arguments, loaded project instructions, and exact operation arguments. Tool
+outputs, assistant prose, thinking, and synthetic/meta messages are excluded;
+project instructions provide constraints rather than replacing human
+authorization. High-risk operations are never auto-approved. Only structured
+results with low risk and medium/high authorization, or medium risk and high
+authorization, grant a one-shot allow; arguments are not rewritten and no allow
+rule is persisted. Explicit destructive warnings always escalate to human review.
 
-审核超时为 45 秒。模型失败、无效输出、缺少上下文或证据超过 128 KiB 时转人工；取消或审核期间权限变化不能自动放行。审核请求和耗时复用 nxs 现有 classifier 诊断状态。审核模型不能调用工具；需要额外环境检查时必须转人工，不推测检查结果。未配置人工回调时，auto 模式拒绝未获批准的操作。
+Review requests time out after 45 seconds. Model failures, invalid outputs,
+missing context, or evidence exceeding 128 KiB fall back to human review;
+cancellation or permission changes during review cannot auto-approve. Review
+requests and timings reuse nxs's existing classifier diagnostics. The review
+model cannot invoke tools; when extra environment inspection is needed it must
+escalate rather than guess. When no human callback is configured, auto mode
+denies unapproved actions.
 
-`initialize.protocol_capabilities` 必须协商 `auto_review_v1`。bridge 在连接与运行中切换 auto 时检查该能力；旧 nxs 或未声明能力的运行时明确报错，不静默降级。原有 `permission_mode` 只作为一个产品预设，界面不另增审核开关。
+`initialize.protocol_capabilities` must negotiate `auto_review_v1`. The bridge
+checks this capability on connect and during live transitions into `auto`; older
+nxs builds or runtimes without the capability return an explicit error without
+silent fallback. `permission_mode` remains a single preset without a separate
+review toggle.
 
-审核完成发出 `system/permission_review`，包括 `tool_use_id`、`tool_name` 与 `review`（status、risk、authorization、rationale）。需要人工时，同一结构同时进入 `can_use_tool.review`，原因进入 `decision_reason`，`requires_human` 禁止代替真人确认。宿主继续拥有身份、业务授权、任务持久审批和恢复；自动审核不授予这些领域权限。
+Completed reviews emit `system/permission_review` containing `tool_use_id`,
+`tool_name`, and `review` (`status`, `risk`, `authorization`, `rationale`).
+When human confirmation is required, the same structure is carried in
+`can_use_tool.review`, the rationale appears in `decision_reason`, and
+`requires_human` must never substitute for a real human decision. The host
+retains ownership of identity, business authorization, durable approvals, and
+recovery.
 
-## Claude 原生自动权限审核
+## Claude native automatic permission review
 
-Claude 的 `permission_mode=auto` 直接交给 Claude Code，自行使用其分类器、缓存与拒绝策略，不要求 nxs 专用 `auto_review_v1`，也不执行第二层 nxs 审核。`CapabilityAutoReview` 在 Claude 上表示已适配原生控制接口，不保证账号、模型或组织策略允许启用。启动和动态切换均要求 `set_permission_mode` 明确回复 `mode=auto`；错误、空确认或降级模式返回错误，启动失败关闭连接。
+For Claude Code, `permission_mode=auto` delegates directly to Claude's native
+classifier, caching, and rejection behavior without requiring `auto_review_v1`
+or adding a second nxs review layer. On Claude, `CapabilityAutoReview` means
+the bridge adapts the native control wire; it does not guarantee account, model,
+or organization policy availability. Both startup and live transitions require
+`set_permission_mode` to confirm `mode=auto`; errors, empty acknowledgements,
+or downgraded modes return an error and close failed startup connections.
 
-Claude 的未通过请求可能被拒绝并交给模型尝试替代方案，非交互回退也可能结束执行；现有 `can_use_tool` 人工回调保持不变。宿主不得假定 Claude 会发出 nxs 的审核事件或包含其审核证据。支持情况服从 Claude 当前版本、模型、服务可用性与组织设置。
+Unapproved requests on Claude may be rejected for the model to try alternatives,
+or terminate execution in non-interactive fallback; existing `can_use_tool`
+human callbacks remain unchanged. Hosts must not assume Claude emits nxs review
+events or evidence. Availability follows Claude's current version, model,
+service status, and organization policy.
 
 ## Required sandbox execution
 
@@ -326,6 +366,10 @@ The capability covers the built-in Read/Write/Edit file execution boundary, incl
 
 An old host can still request only `required_sandbox_v1`; a host requiring native file confinement must request both. `Session.Supports(CapabilitySandboxFileTools)` reports the current nxs acknowledgement, not a user permission or an activation switch. Claude Code does not implement this nxs extension; its native sandbox remains a separate adapter contract.
 
+## Notebook file confinement
+
+`SandboxSettings.RequireNotebookFiles=true` requires `RequireSandbox` and `RequireFileTools`. Bridge sends `required_sandbox_notebook_files` only in initialize and requires the separate nxs `sandbox_notebook_files_v1` acknowledgement before every task write. Invalid combinations fail before transport startup; missing acknowledgement disconnects without sending a prompt. Ordinary settings and Extra cannot inject this requirement, changing it requires process replacement, and Claude Code cannot declare this nxs capability.
+
 ## Skill file confinement
 
 `SandboxSettings.RequireSkillFiles=true` requires `RequireSandbox` and `RequireFileTools`. Bridge sends `required_sandbox_skill_files` only in initialize and requires the separate nxs `sandbox_skill_files_v1` acknowledgement before every task write. Invalid combinations fail before transport startup; missing acknowledgement disconnects without a prompt. Ordinary settings and Extra cannot inject this requirement. Changing it requires process replacement.
@@ -410,8 +454,12 @@ transport and runtime capability negotiation. It requires a trusted bootstrap
 executable with an expected SHA-256 and a `Host` implementation. Helper location,
 job file and socket must be owned by the host and inaccessible to task writes;
 matching the digest is not proof against arbitrary unrestricted same-UID software
-or a substitute for signed distribution. The current Unix socket path limit is
-103 bytes; longer paths reject admission rather than using an unprotected fallback.
+or a substitute for signed distribution. Control sockets stay in the host-provided
+private directory even when the absolute path exceeds the Unix socket address
+limit: bind and connect use the original parent directory handle and relative
+basename on a dedicated native thread without calling process-wide `chdir` or
+falling back to short aliases or shared temporary directories. Missing
+thread-local cwd support fails closed.
 
 The order is Reserve (durable intent), Publish (protected job), launchd startup,
 kernel peer/expected-job identity, root event attachment, Register (durable scope),
@@ -430,12 +478,12 @@ own stdout/stderr read handles after a successful Start; failed Start closes its
 allocated pipes. Start may return a non-nil Process with an error so callers can
 retain the cleanup result. Root exit status and cleanup errors remain independent.
 
-Native fixtures cover in-place execution, inherited detached output, canceled
-close waiters, failures at every host stage and a release committed before its
-response is lost. The fixture Host is not Nexus's database adapter. Default
-transport, host restart recovery, round interruption boundaries, protected product
-path allocation and signed App packaging remain unconnected; macOS 14.0 native
-API compatibility and long state-root paths remain unresolved.
+Native fixtures cover in-place execution, long-path socket binding and cleanup,
+inherited detached output, canceled close waiters, failures at every host stage
+and a release committed before its response is lost. The fixture Host is not
+Nexus's database adapter. Default transport wiring, protected product path
+allocation, signed App packaging and macOS 14.0 native API compatibility remain
+separate integration and acceptance work.
 
 ### Explicit supervised stdio transport
 
@@ -443,7 +491,7 @@ API compatibility and long state-root paths remain unresolved.
 
 Supervised Start is not replayed on the same manager after failure. JSON parsing, output limits, filtered environments and stderr handling retain their existing contracts. Wait preserves native exit status and collection cleanup errors. Close first closes stdin and waits for the existing grace period, then revokes the original collection if necessary; it never signals a historical PID. The interruption adapter returns `ErrInterruptUnsupported`, causing the client to send the established interrupt control request. Collection shutdown and round interruption remain distinct.
 
-The option cannot be combined with custom/remote transports, another user or a process signal callback. Unsupported supervision fails closed. Nexus default wiring, protected host paths, long-path handling, recovery and signed packaging remain host responsibilities, not guarantees provided by this opt-in API.
+The option cannot be combined with custom/remote transports, another user or a process signal callback. Unsupported supervision fails closed. Nexus default wiring, protected host paths, recovery scheduling and signed packaging remain host responsibilities, not guarantees provided by this opt-in API.
 
 ### Recovery from original persisted registration
 

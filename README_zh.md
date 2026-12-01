@@ -142,6 +142,14 @@ Code 则通过原生 `UserPromptSubmit` hook 的 `additionalContext` 生成 atta
 绑定前宿主崩溃仍可能留下挂起进程，创建/绑定原子性与跨重启资源恢复仍需平台证据，详见
 [生命周期边界](docs/runtime-contract.zh-CN.md#session-生命周期)。
 
+可信宿主还可通过显式 `supervision` 包与 `client.Options.ProcessSupervision` 启用
+macOS 监督传输：经 `cmd/nexus-runtime-bootstrap` 完成持久意图、受保护 job 发布、
+内核 audit-identity 登记、一次性放行、kqueue 根退出观察与集合精确回收，并通过
+`supervision.Recover` 清理残留登记。控制 socket 在专用原生线程上相对宿主目录句柄
+绑定与连接，支持长路径且不修改进程工作目录。该选项仅适用于本机同用户进程传输，
+不替代默认传输、不授予沙箱权限，也不包含宿主产品打包，详见
+[macOS 显式宿主进程监督](docs/runtime-contract.zh-CN.md#macos-显式宿主进程监督)。
+
 ## 文档
 
 - [文档索引](./docs/README.md)
@@ -155,12 +163,13 @@ Code 则通过原生 `UserPromptSubmit` hook 的 `additionalContext` 生成 atta
 | --- | --- |
 | `client` | Query、Session、Options、transport 选择、capability 与 runtime control |
 | `protocol` | 流式消息、content block、lifecycle event 与 control wire 类型 |
+| `supervision` | 显式 macOS 进程监督启动与恢复，依赖宿主持久回调 |
 | `agent` | Subagent 配置类型的唯一公开来源 |
 | `hook` | Runtime Hook 事件、匹配器与回调 |
 | `permission` | 权限模式、请求与决策 |
 | `mcp` | MCP 配置与状态类型 |
 | `tools` | Go 原生 MCP tool 与结果辅助函数 |
-| `runtimes/nxs` | 只检查原生 runtime 路径，不下载可执行程序 |
+| `runtimes/nxs` | 原生 runtime 路径检查与有界本地沙箱诊断 |
 
 `internal/` 下的 package 只属于实现细节，不是受支持的导入路径。
 
@@ -173,41 +182,3 @@ make test
 ## 许可证
 
 Apache License 2.0 · [LICENSE](./LICENSE)
-
-自动审核模式 `permission_mode=auto` 在 nxs 上协商 `auto_review_v1`，在 Claude Code 上确认原生模式。Claude 自行负责分类审核与拒绝处理；不支持或未确认启用时返回错误，详见 [运行时契约](docs/runtime-contract.md)。
-
-宿主可调用 `nxs.NewRuntimeInspector().SandboxStatus(ctx)` 查询配置运行时的版本化原生后端诊断。查询有时间和输出上限，独立于文件可用性，不代表隔离已经生效，详见 [运行时探测](runtimes/nxs/README.md)。
-
-宿主可在命令/文件要求之外设置 `RequireManagedPolicy: true`，独立确认托管来源固定与执行前完整性。详见 [托管策略合同](docs/runtime-contract.md#managed-policy-integrity)。
-
-普通配置受限读取与完整快照由 `RequireSettingsFiles` 独立要求，依赖命令/文件合同。见 [普通配置合同](docs/runtime-contract.zh-CN.md#普通配置文件与快照)。该读取合同不包含配置持久化。
-
-在必需沙箱、文件工具和配置读取要求之外设置 `RequireSettingsWrites: true`，可要求 nxs 独立确认 Config 与权限持久化边界。Claude Code 和缺少该能力的旧 nxs 会在任务发送前拒绝。见 [普通配置写入合同](docs/runtime-contract.zh-CN.md#普通配置写入)。
-
-SDK 托管工具把 `params._meta["claudecode/toolUseId"]` 传递为 `tools.Context.ToolUseID`。缺省元数据保持为空，不从业务参数或 JSON-RPC request ID 推断 tool-use 身份。
-
-### 远端 MCP 网络
-
-`RequireMCPNetwork` / `sandbox_mcp_network_v1` 要求必需沙箱、`MCP.StrictConfig` 显式服务来源和 nxs 能力确认。HTTP 与旧式 SSE 服务仅获得自身协议、主机、端口的端点授权；跳转和 SSE POST 地址不能跨 origin，普通工具联网权限保持独立，显式禁止及托管域名规则仍优先。撤销、更换配置、关闭及权限变化取消对应请求。认证 helper、stdio 进程、OAuth 发现和模型 Provider 网络仍是独立合同。
-
-`RequireMCPHelpers` / `sandbox_mcp_helpers_v1` 独立要求 macOS 认证 helper 的受限命令执行，依赖必需沙箱与显式 MCP 配置。逐请求刷新认证，复用命令资源策略和任务环境过滤，不借用 MCP 端点授权；限时限量、权限变化取消、关闭等待清理，失败不回退静态或过期凭据。stdio 和脱离 session 后代监督仍是独立合同。
-
-`RequireMCPStdio` / `sandbox_mcp_stdio_v1` 独立确认 macOS 显式 stdio MCP 的受限命令执行，依赖必需沙箱与 strict MCP 配置。取消会撤销整个服务及其在途请求，同名替换等待旧进程清理，会话关闭等待全部自有进程；不重放请求。先过滤继承的模型 Provider 凭据，再添加显式服务凭据；服务环境不能改写保留的 runtime、home 和临时根输入。网络沿用命令策略，不借用端点或工具批准。JSONL 消息限制为 10 MiB，在途请求最多 64 个，stderr 持续丢弃而不暴露凭据。当前覆盖普通进程组，独立脱离的后代及宿主崩溃恢复仍须单独验收。
-
-内部 `internal/processscope` 组件已提供 macOS coalition 登记、audit-token 精确终止及内核回收观察。控制连接登记核对内核 peer audit identity 和可信 launcher 指定的进程；job 与可执行文件认证仍由调用方负责。原生测试覆盖登记后放行、脱离后代、恢复登记和独立进程不受影响；组件尚未接入默认启动、关闭或 scratch 回收，不改变既有生命周期保证。缺少原生接口时返回 unavailable，macOS 14.0 兼容路线仍待收口。
-
-`cmd/nexus-runtime-bootstrap` 提供可从源码构建的 macOS 独立引导入口：固定宿主身份认证后接收限长启动输入和三个标准管道，使用显式环境原地 exec。任务参数与凭据不写入 launchd plist。该 helper 尚未打入产品或默认启用；宿主 launcher、持久放行及 transport 接入仍未完成。
-
-内部 `WatchRoot` 在放行前核对连接身份并注册 kqueue 退出事件，能跨原地 exec 保留主进程退出码/信号；取消等待不丢失共享观察，主动停止观察不算退出。主进程退出与集合回收继续独立，仍未接入默认 transport。
-
-显式 `supervision` 启动器已串联上述组件：宿主 `Host` 回调负责持久意图、受保护 job 发布、原集合登记、一次性放行和回收事实。根退出会主动清理后代释放继承管道；Close 共享结果，取消等待不撤销清理，失败不会在重复调用时消失。此入口尚未替代默认 client transport，Nexus 数据库适配、重启恢复和 App 打包仍待接入。
-
-### 显式 macOS 进程监督
-
-`client.Options.ProcessSupervision` 接受 `supervision.Factory`，宿主为正式会话、版本探测与 Claude 两种准入探测分别提供新的 `Config` 和持久 `Host`。失败不回退普通执行，清理错误保留到 Wait 与重复 Close。该选项只接受本机同用户进程，不能与自定义 transport、DirectConnect、User 或 ProcessSignalHandler 组合；中断复用 runtime control 请求，强制关闭回收原集合。
-
-宿主仍须提供可信 helper、任务不可写的 job/socket 路径、持久事务和崩溃恢复。此选项不授予文件/网络权限，不构成全部 macOS 版本或 Nexus App 发布验收；未显式配置时沿用原有传输。
-
-`supervision.Recover` 只使用可信持久原登记，不启动 helper、不重放任务。调用方须先取得宿主排他生命周期所有权并确认原宿主已退出；已登记任务必须回收原集合后才提交 `Finish`，prepared 意图只能撤销，不能据此推断副作用结果或清除其他策略/租约。
-
-macOS 显式监督的控制 socket 始终保留在宿主提供的私有目录，即使绝对路径超过 Unix socket 地址限制。绑定和连接在专用原生线程中使用父目录句柄与文件名，不改变进程工作目录；目录防护与删除仍由宿主负责。线程局部 cwd 接口缺失时失败关闭，不扩大已验证的系统版本范围。

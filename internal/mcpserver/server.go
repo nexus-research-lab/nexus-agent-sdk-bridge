@@ -110,11 +110,6 @@ func (s *SimpleServer) WithResources(resources []Resource) *SimpleServer {
 	return s
 }
 
-// CreateServerWithResources creates an SDK MCP server with tools and resources.
-func CreateServerWithResources(name string, version string, tools []Tool, resources []Resource) *SimpleServer {
-	return NewSimpleServer(name, version, tools).WithResources(resources)
-}
-
 // HandleMessage handles one MCP JSON-RPC message.
 func (s *SimpleServer) HandleMessage(ctx context.Context, message map[string]any) (map[string]any, error) {
 	method := jsonvalue.StringValue(message["method"])

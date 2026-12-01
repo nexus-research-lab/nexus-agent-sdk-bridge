@@ -6,10 +6,258 @@ package client
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 )
+
+type nxsSandboxCapabilitySpec struct {
+	capability         Capability
+	protocolCapability string
+	fingerprintKey     string
+	enabled            func(*SandboxSettings) bool
+	validate           func(Options, *SandboxSettings) error
+	applyInit          func(*protocol.ControlRequest, *SandboxSettings)
+}
+
+// nxsSandboxCapabilitySpecs 是所有 nxs 沙箱子能力的唯一声明表，统一驱动
+// 启动校验、initialize 协商字段、能力查询、发送准入和重启指纹。
+var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
+	{
+		capability:         CapabilityRequiredSandbox,
+		protocolCapability: requiredSandboxProtocolCapability,
+		fingerprintKey:     "require_sandbox",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireSandbox },
+		applyInit:          func(req *protocol.ControlRequest, s *SandboxSettings) { req.RequiredSandbox = s.RequireSandbox },
+	},
+	{
+		capability:         CapabilitySandboxFileTools,
+		protocolCapability: sandboxFileToolsProtocolCapability,
+		fingerprintKey:     "require_file_tools",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireFileTools },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox {
+				return errors.New("文件工具沙箱要求同时启用必需沙箱")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxFileTools = s.RequireFileTools
+		},
+	},
+	{
+		capability:         CapabilitySandboxSearchTools,
+		protocolCapability: sandboxSearchToolsProtocolCapability,
+		fingerprintKey:     "require_search_tools",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireSearchTools },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("搜索工具沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxSearchTools = s.RequireSearchTools
+		},
+	},
+	{
+		capability:         CapabilitySandboxMediaFiles,
+		protocolCapability: sandboxMediaFilesProtocolCapability,
+		fingerprintKey:     "require_media_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireMediaFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("媒体文件沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxMediaFiles = s.RequireMediaFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxMediaNetwork,
+		protocolCapability: sandboxMediaNetworkProtocolCapability,
+		fingerprintKey:     "require_media_network",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireMediaNetwork },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools || !s.RequireMediaFiles {
+				return errors.New("媒体网络沙箱要求命令、文件工具和媒体文件合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxMediaNetwork = s.RequireMediaNetwork
+		},
+	},
+	{
+		capability:         CapabilitySandboxMCPNetwork,
+		protocolCapability: sandboxMCPNetworkProtocolCapability,
+		fingerprintKey:     "require_mcp_network",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPNetwork },
+		validate: func(o Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !o.MCP.StrictConfig {
+				return errors.New("MCP 网络沙箱要求必需沙箱及显式 MCP 配置")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxMCPNetwork = s.RequireMCPNetwork
+		},
+	},
+	{
+		capability:         CapabilitySandboxMCPHelpers,
+		protocolCapability: sandboxMCPHelpersProtocolCapability,
+		fingerprintKey:     "require_mcp_helpers",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPHelpers },
+		validate: func(o Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !o.MCP.StrictConfig {
+				return errors.New("MCP 认证 helper 要求必需沙箱及显式 MCP 配置")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxMCPHelpers = s.RequireMCPHelpers
+		},
+	},
+	{
+		capability:         CapabilitySandboxMCPStdio,
+		protocolCapability: sandboxMCPStdioProtocolCapability,
+		fingerprintKey:     "require_mcp_stdio",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPStdio },
+		validate: func(o Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !o.MCP.StrictConfig {
+				return errors.New("MCP stdio 要求必需沙箱及显式 MCP 配置")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxMCPStdio = s.RequireMCPStdio
+		},
+	},
+	{
+		capability:         CapabilitySandboxNotebookFiles,
+		protocolCapability: sandboxNotebookFilesProtocolCapability,
+		fingerprintKey:     "require_notebook_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireNotebookFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("Notebook 文件沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxNotebookFiles = s.RequireNotebookFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxSkillFiles,
+		protocolCapability: sandboxSkillFilesProtocolCapability,
+		fingerprintKey:     "require_skill_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireSkillFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("Skill 文件沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxSkillFiles = s.RequireSkillFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxContextFiles,
+		protocolCapability: sandboxContextFilesProtocolCapability,
+		fingerprintKey:     "require_context_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireContextFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("上下文文件沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxContextFiles = s.RequireContextFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxProjectFiles,
+		protocolCapability: sandboxProjectFilesProtocolCapability,
+		fingerprintKey:     "require_project_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireProjectFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("项目定义文件沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxProjectFiles = s.RequireProjectFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxManagedPolicy,
+		protocolCapability: sandboxManagedPolicyProtocolCapability,
+		fingerprintKey:     "require_managed_policy",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireManagedPolicy },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("托管策略沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxManagedPolicy = s.RequireManagedPolicy
+		},
+	},
+	{
+		capability:         CapabilitySandboxSettingsFiles,
+		protocolCapability: sandboxSettingsFilesProtocolCapability,
+		fingerprintKey:     "require_settings_files",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireSettingsFiles },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools {
+				return errors.New("普通配置沙箱要求同时启用必需沙箱和文件工具合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxSettingsFiles = s.RequireSettingsFiles
+		},
+	},
+	{
+		capability:         CapabilitySandboxSettingsWrites,
+		protocolCapability: sandboxSettingsWritesProtocolCapability,
+		fingerprintKey:     "require_settings_writes",
+		enabled:            func(s *SandboxSettings) bool { return s.RequireSettingsWrites },
+		validate: func(_ Options, s *SandboxSettings) error {
+			if !s.RequireSandbox || !s.RequireFileTools || !s.RequireSettingsFiles {
+				return errors.New("普通配置写入沙箱要求同时启用必需沙箱、文件工具和普通配置读取合同")
+			}
+			return nil
+		},
+		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
+			req.RequiredSandboxSettingsWrites = s.RequireSettingsWrites
+		},
+	},
+	{
+		capability:         CapabilitySandboxResources,
+		protocolCapability: sandboxResourcesProtocolCapability,
+		enabled:            func(s *SandboxSettings) bool { return s.Resources != nil },
+		applyInit:          func(req *protocol.ControlRequest, s *SandboxSettings) { req.RequiredSandboxResources = s.Resources },
+	},
+}
+
+func nxsSandboxProtocolCapability(capability Capability) (string, bool) {
+	for _, spec := range nxsSandboxCapabilitySpecs {
+		if spec.capability == capability {
+			return spec.protocolCapability, true
+		}
+	}
+	return "", false
+}
 
 // claudeRestrictedRequired 报告宿主是否选择了 Claude Code 原生受限启动合同。
 // 它不会从无类型的额外参数推断该合同。
@@ -129,53 +377,16 @@ func (c *sessionCore) validateSandboxRequirements() error {
 	if err := validateSandboxResources(settings); err != nil {
 		return err
 	}
-	if settings.RequireFileTools && !settings.RequireSandbox {
-		return errors.New("文件工具沙箱要求同时启用必需沙箱")
-	}
-	if settings.RequireSearchTools && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("搜索工具沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireMCPNetwork && (!settings.RequireSandbox || !opts.MCP.StrictConfig) {
-		return errors.New("MCP 网络沙箱要求必需沙箱及显式 MCP 配置")
-	}
-	if settings.RequireMCPHelpers && (!settings.RequireSandbox || !opts.MCP.StrictConfig) {
-		return errors.New("MCP 认证 helper 要求必需沙箱及显式 MCP 配置")
-	}
-	if settings.RequireMCPStdio && (!settings.RequireSandbox || !opts.MCP.StrictConfig) {
-		return errors.New("MCP stdio 要求必需沙箱及显式 MCP 配置")
-	}
-	if settings.RequireMediaNetwork && (!settings.RequireSandbox || !settings.RequireFileTools || !settings.RequireMediaFiles) {
-		return errors.New("媒体网络沙箱要求命令、文件工具和媒体文件合同")
-	}
-	if settings.RequireMediaFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("媒体文件沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireNotebookFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("Notebook 文件沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireSkillFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("Skill 文件沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireContextFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("上下文文件沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireProjectFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("项目定义文件沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireManagedPolicy && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("托管策略沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireSettingsFiles && (!settings.RequireSandbox || !settings.RequireFileTools) {
-		return errors.New("普通配置沙箱要求同时启用必需沙箱和文件工具合同")
-	}
-	if settings.RequireSettingsWrites && (!settings.RequireSandbox || !settings.RequireFileTools || !settings.RequireSettingsFiles) {
-		return errors.New("普通配置写入沙箱要求同时启用必需沙箱、文件工具和普通配置读取合同")
+	for _, spec := range nxsSandboxCapabilitySpecs {
+		if !spec.enabled(settings) || spec.validate == nil {
+			continue
+		}
+		if err := spec.validate(opts, settings); err != nil {
+			return err
+		}
 	}
 	if settings.RequireSandbox && normalizedRuntimeKind(opts.Runtime.Kind) != RuntimeNXS {
 		return &UnsupportedCapabilityError{Capability: CapabilityRequiredSandbox}
-	}
-	if settings.RequireClaudeNativeSandbox && normalizedRuntimeKind(opts.Runtime.Kind) != RuntimeClaude {
-		return &UnsupportedCapabilityError{Capability: CapabilityClaudeNativeSandbox}
 	}
 	return nil
 }
@@ -186,59 +397,22 @@ func (c *sessionCore) requireSandboxReadyForSend() error {
 	if err := c.validateSandboxRequirements(); err != nil {
 		return err
 	}
-	settings := c.optionsSnapshot().Sandbox
+	opts := c.optionsSnapshot()
+	settings := opts.Sandbox
 	if settings == nil {
 		return nil
 	}
-	if settings.RequireSandbox && !c.supports(CapabilityRequiredSandbox) {
-		return &UnsupportedCapabilityError{Capability: CapabilityRequiredSandbox}
+	kind := normalizedRuntimeKind(opts.Runtime.Kind)
+	protocolCapabilities := c.lifecycle.initializeResponseValue().ProtocolCapabilities
+	for _, spec := range nxsSandboxCapabilitySpecs {
+		if !spec.enabled(settings) {
+			continue
+		}
+		if kind != RuntimeNXS || !slices.Contains(protocolCapabilities, spec.protocolCapability) {
+			return &UnsupportedCapabilityError{Capability: spec.capability}
+		}
 	}
-	if settings.RequireFileTools && !c.supports(CapabilitySandboxFileTools) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxFileTools}
-	}
-	if settings.RequireSearchTools && !c.supports(CapabilitySandboxSearchTools) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxSearchTools}
-	}
-	if settings.RequireMediaFiles && !c.supports(CapabilitySandboxMediaFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxMediaFiles}
-	}
-	if settings.RequireMCPNetwork && !c.supports(CapabilitySandboxMCPNetwork) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxMCPNetwork}
-	}
-	if settings.RequireMCPHelpers && !c.supports(CapabilitySandboxMCPHelpers) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxMCPHelpers}
-	}
-	if settings.RequireMCPStdio && !c.supports(CapabilitySandboxMCPStdio) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxMCPStdio}
-	}
-	if settings.RequireMediaNetwork && !c.supports(CapabilitySandboxMediaNetwork) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxMediaNetwork}
-	}
-	if settings.RequireNotebookFiles && !c.supports(CapabilitySandboxNotebookFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxNotebookFiles}
-	}
-	if settings.RequireSkillFiles && !c.supports(CapabilitySandboxSkillFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxSkillFiles}
-	}
-	if settings.RequireContextFiles && !c.supports(CapabilitySandboxContextFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxContextFiles}
-	}
-	if settings.RequireProjectFiles && !c.supports(CapabilitySandboxProjectFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxProjectFiles}
-	}
-	if settings.RequireManagedPolicy && !c.supports(CapabilitySandboxManagedPolicy) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxManagedPolicy}
-	}
-	if settings.RequireSettingsFiles && !c.supports(CapabilitySandboxSettingsFiles) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxSettingsFiles}
-	}
-	if settings.RequireSettingsWrites && !c.supports(CapabilitySandboxSettingsWrites) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxSettingsWrites}
-	}
-	if settings.Resources != nil && !c.supports(CapabilitySandboxResources) {
-		return &UnsupportedCapabilityError{Capability: CapabilitySandboxResources}
-	}
-	if settings.RequireClaudeNativeSandbox && !c.supports(CapabilityClaudeNativeSandbox) {
+	if settings.RequireClaudeNativeSandbox && kind != RuntimeClaude {
 		return &UnsupportedCapabilityError{Capability: CapabilityClaudeNativeSandbox}
 	}
 	return nil

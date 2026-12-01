@@ -359,6 +359,7 @@ func sandboxSettingsMap(settings *SandboxSettings) map[string]any {
 	if settings == nil {
 		return nil
 	}
+	// SandboxSettings.MarshalJSON 已保留显式空 enabledPlatforms 并合并受控 Extra 字段。
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return map[string]any{}
@@ -366,11 +367,6 @@ func sandboxSettingsMap(settings *SandboxSettings) map[string]any {
 	value := map[string]any{}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return map[string]any{}
-	}
-	// enabledPlatforms 的显式空数组表示关闭全部平台，不能被 omitempty
-	// 折叠成“未配置”。
-	if settings.EnabledPlatforms != nil {
-		value["enabledPlatforms"] = append([]string{}, settings.EnabledPlatforms...)
 	}
 	// CC 将 network.allowedDomains 的“显式空数组”解释为拒绝全部网络。
 	// Go 的切片无法区分 nil 与空数组，因此只要调用方提供了 network
@@ -388,7 +384,6 @@ func sandboxSettingsMap(settings *SandboxSettings) map[string]any {
 			network["deniedDomains"] = []string{}
 		}
 	}
-	mergeSandboxExtra(value, settings.Extra)
 	return value
 }
 
