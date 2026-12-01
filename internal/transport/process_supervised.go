@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/supervision"
@@ -32,7 +33,19 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 	if err != nil {
 		return err
 	}
-	p, err := supervision.Start(ctx, config, supervision.Command{Version: 1, Command: command.executable, Args: command.arguments(m.config.Args), Env: buildEnvironment(m.config.Env, m.config.CWD, m.config.ControlWireDialect), Directory: dir})
+	p, err := supervision.Start(ctx, config, supervision.Command{
+		Version: 1,
+		Command: command.executable,
+		Args:    command.arguments(m.config.Args),
+		Env: buildEnvironmentWithPolicy(
+			m.config.Env,
+			m.config.UnsetEnv,
+			m.config.EnvInheritance,
+			m.config.CWD,
+			m.config.ControlWireDialect,
+		),
+		Directory: dir,
+	})
 	m.stateMu.Lock()
 	m.supervised = p
 	m.stateMu.Unlock()
@@ -66,9 +79,13 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 		result := processWaitResult{status: supervisedExitError(exit), cleanup: supervisedWaitCleanupError(err)}
 		m.setWaitResult(result)
 		m.waitForStderrReader()
+		stderrTail := strings.TrimSpace(m.stderrTail.String())
 		attrs := map[string]any{"supervised": true, "launch_id": p.Intent().ID}
-		if err := result.diagnostic("", nil); err != nil {
+		if err := result.diagnostic(stderrTail, nil); err != nil {
 			attrs["error"] = err.Error()
+		}
+		if stderrTail != "" {
+			attrs["stderr_tail"] = stderrTail
 		}
 		m.emitDiagnostic("process_exit", attrs)
 	}()

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 )
 
 // RuntimeLaunchSnapshot 表示脱敏后的 runtime 启动快照。
@@ -17,7 +19,10 @@ type RuntimeLaunchSnapshot struct {
 	ArgFingerprint     string                       `json:"arg_fingerprint,omitempty"`
 	CWD                string                       `json:"cwd,omitempty"`
 	User               string                       `json:"user,omitempty"`
+	EnvInheritance     string                       `json:"env_inheritance,omitempty"`
 	EnvKeys            []string                     `json:"env_keys,omitempty"`
+	EmptyEnvKeys       []string                     `json:"empty_env_keys,omitempty"`
+	UnsetEnvKeys       []string                     `json:"unset_env_keys,omitempty"`
 	ExplicitEnvKeys    []string                     `json:"explicit_env_keys,omitempty"`
 	SDKEnvKeys         []string                     `json:"sdk_env_keys,omitempty"`
 	EnvFingerprint     string                       `json:"env_fingerprint,omitempty"`
@@ -59,17 +64,20 @@ func (o Options) RuntimeLaunchSnapshot() (RuntimeLaunchSnapshot, error) {
 		return directConnectLaunchSnapshot(resolved, fingerprint)
 	}
 	config := buildProcessTransportConfig(resolved)
-	explicitEnvKeys := sortedStringMapKeys(resolved.Env)
-	envKeys := sortedStringMapKeys(config.Env)
+	explicitEnvKeys, _ := partitionSortedStringMapKeys(resolved.Env)
+	envKeys, emptyEnvKeys := partitionSortedStringMapKeys(config.Env)
 	return RuntimeLaunchSnapshot{
 		RuntimeKind:        resolved.RuntimeKind,
 		Transport:          "process",
 		CommandPath:        config.CommandPath,
-		Args:               redactRuntimeLaunchArgs(config.Args),
+		Args:               transport.RedactDiagnosticArgs(config.Args),
 		ArgFingerprint:     digestValue(config.Args),
 		CWD:                strings.TrimSpace(config.CWD),
 		User:               strings.TrimSpace(config.User),
+		EnvInheritance:     config.EnvInheritance,
 		EnvKeys:            envKeys,
+		EmptyEnvKeys:       emptyEnvKeys,
+		UnsetEnvKeys:       append([]string(nil), config.UnsetEnv...),
 		ExplicitEnvKeys:    explicitEnvKeys,
 		SDKEnvKeys:         subtractSortedStrings(envKeys, explicitEnvKeys),
 		EnvFingerprint:     digestValue(config.Env),
@@ -117,7 +125,11 @@ func directConnectLaunchSnapshot(
 }
 
 func fingerprintResolvedOptions(o resolvedOptions) OptionsFingerprint {
-	processEnv := digestValue(buildProcessTransportEnv(o))
+	processEnv := digestValue(map[string]any{
+		"env":             buildProcessTransportEnv(o),
+		"env_inheritance": string(o.EnvInheritance),
+		"unset_env":       buildProcessTransportUnsetEnv(o),
+	})
 	toolPolicy := digestValue(map[string]any{
 		"allowed_tools":    o.AllowedTools,
 		"disallowed_tools": o.DisallowedTools,
@@ -142,6 +154,7 @@ func fingerprintResolvedOptions(o resolvedOptions) OptionsFingerprint {
 		"tool_policy":      toolPolicy,
 		"skill_config":     skillConfig,
 		"sandbox_contract": sandboxContract,
+		"runtime_config":   o.RuntimeConfig,
 	})
 	full := digestValue(map[string]any{
 		"launch":            launch,
@@ -192,6 +205,9 @@ func runtimeLaunchFingerprintPayload(o resolvedOptions) map[string]any {
 		"user":                   o.User,
 		"args":                   buildProcessTransportArgs(o),
 		"env":                    buildProcessTransportEnv(o),
+		"env_inheritance":        string(o.EnvInheritance),
+		"unset_env":              buildProcessTransportUnsetEnv(o),
+		"runtime_config":         o.RuntimeConfig,
 		"direct_connect":         nil,
 		"enable_checkpointing":   o.EnableFileCheckpointing,
 		"control_wire_dialect":   string(processControlWireDialect(o)),
@@ -208,62 +224,23 @@ func runtimeLaunchFingerprintPayload(o resolvedOptions) map[string]any {
 	return payload
 }
 
-func redactRuntimeLaunchArgs(args []string) []string {
-	result := make([]string, 0, len(args))
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		flagName, hasInlineValue := splitRuntimeArg(arg)
-		if runtimeArgValueShouldBeRedacted(flagName) {
-			if hasInlineValue {
-				result = append(result, flagName+"=<redacted>")
-				continue
-			}
-			result = append(result, arg)
-			if index+1 < len(args) {
-				result = append(result, "<redacted>")
-				index++
-			}
-			continue
-		}
-		result = append(result, arg)
-	}
-	return result
-}
-
-func splitRuntimeArg(arg string) (string, bool) {
-	trimmed := strings.TrimSpace(arg)
-	if equalIndex := strings.Index(trimmed, "="); equalIndex >= 0 {
-		return strings.TrimSpace(trimmed[:equalIndex]), true
-	}
-	return trimmed, false
-}
-
-func runtimeArgValueShouldBeRedacted(arg string) bool {
-	switch strings.TrimSpace(arg) {
-	case "--system-prompt",
-		"--append-system-prompt",
-		"--settings",
-		"--mcp-config",
-		"--json-schema":
-		return true
-	default:
-		return false
-	}
-}
-
-func sortedStringMapKeys(input map[string]string) []string {
+func partitionSortedStringMapKeys(input map[string]string) (nonEmpty []string, empty []string) {
 	if len(input) == 0 {
-		return nil
+		return nil, nil
 	}
-	keys := make([]string, 0, len(input))
-	for key := range input {
+	for key, value := range input {
 		if strings.TrimSpace(key) == "" {
 			continue
 		}
-		keys = append(keys, key)
+		if value == "" {
+			empty = append(empty, key)
+			continue
+		}
+		nonEmpty = append(nonEmpty, key)
 	}
-	sort.Strings(keys)
-	return keys
+	sort.Strings(nonEmpty)
+	sort.Strings(empty)
+	return nonEmpty, empty
 }
 
 func subtractSortedStrings(left []string, right []string) []string {

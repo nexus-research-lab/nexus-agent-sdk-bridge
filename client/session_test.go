@@ -333,6 +333,68 @@ func TestOptionsFingerprintChangesWhenSkillConfigChanges(t *testing.T) {
 	}
 }
 
+func TestRuntimeLaunchSnapshotSeparatesEmptyUnsetAndRedactsPaths(t *testing.T) {
+	window := 128000
+	options := NewOptions().
+		WithRuntime(RuntimeNXS).
+		WithCLIPath("nxs").
+		WithEnvInheritance(EnvInheritMinimal).
+		WithUnsetEnv("UNWANTED_HOST_VAR").
+		WithAdditionalDirectories("/Users/alice/private-skills").
+		WithDebugFile("/Users/alice/debug.log").
+		WithEnv(map[string]string{
+			"ANTHROPIC_MODEL":   "claude-sonnet",
+			"EMPTY_PLACEHOLDER": "",
+		}).
+		WithRuntimeConfig(&RuntimeConfig{
+			ModelMetadata: &RuntimeModelMetadataConfig{ContextWindow: &window},
+		})
+
+	snapshot, err := options.RuntimeLaunchSnapshot()
+	if err != nil {
+		t.Fatalf("RuntimeLaunchSnapshot() error = %v", err)
+	}
+	if snapshot.EnvInheritance != string(EnvInheritMinimal) {
+		t.Fatalf("EnvInheritance = %q, want %q", snapshot.EnvInheritance, EnvInheritMinimal)
+	}
+	if !stringSliceContains(snapshot.EnvKeys, "ANTHROPIC_MODEL") {
+		t.Fatalf("EnvKeys = %+v, want ANTHROPIC_MODEL", snapshot.EnvKeys)
+	}
+	if stringSliceContains(snapshot.EnvKeys, "EMPTY_PLACEHOLDER") {
+		t.Fatalf("EnvKeys should not contain empty-value key: %+v", snapshot.EnvKeys)
+	}
+	if !stringSliceContains(snapshot.EmptyEnvKeys, "EMPTY_PLACEHOLDER") {
+		t.Fatalf("EmptyEnvKeys = %+v, want EMPTY_PLACEHOLDER", snapshot.EmptyEnvKeys)
+	}
+	if !stringSliceContains(snapshot.UnsetEnvKeys, "UNWANTED_HOST_VAR") {
+		t.Fatalf("UnsetEnvKeys = %+v, want UNWANTED_HOST_VAR", snapshot.UnsetEnvKeys)
+	}
+	rawArgs := strings.Join(snapshot.Args, " ")
+	for _, secret := range []string{"/Users/alice/private-skills", "/Users/alice/debug.log"} {
+		if strings.Contains(rawArgs, secret) {
+			t.Fatalf("snapshot args leaked %q: %+v", secret, snapshot.Args)
+		}
+	}
+
+	nextWindow := 200000
+	nextFP, err := options.WithRuntimeConfig(&RuntimeConfig{
+		ModelMetadata: &RuntimeModelMetadataConfig{ContextWindow: &nextWindow},
+	}).OptionsFingerprint()
+	if err != nil {
+		t.Fatalf("next OptionsFingerprint() error = %v", err)
+	}
+	if snapshot.Fingerprint.RestartSensitive == nextFP.RestartSensitive {
+		t.Fatal("RuntimeConfig change must change RestartSensitive fingerprint")
+	}
+	defaultInheritFP, err := options.WithEnvInheritance(EnvInheritDefault).OptionsFingerprint()
+	if err != nil {
+		t.Fatalf("defaultInheritFP error = %v", err)
+	}
+	if snapshot.Fingerprint.ProcessEnv == defaultInheritFP.ProcessEnv {
+		t.Fatal("EnvInheritance change must change ProcessEnv fingerprint")
+	}
+}
+
 func TestRuntimeLaunchSnapshotDirectConnectRedactsToken(t *testing.T) {
 	snapshot, err := NewOptions().
 		WithDirectConnect(DirectConnectOptions{

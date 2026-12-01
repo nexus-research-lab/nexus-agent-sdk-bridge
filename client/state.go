@@ -496,6 +496,8 @@ const (
 	CapabilitySubagentControl        Capability = "subagent_control"
 	// CapabilityRunningInput 表示 runtime 接受运行中输入：在下一次模型请求前追加并逐条回执 input_consumed。
 	CapabilityRunningInput Capability = "running_input"
+	// CapabilityRuntimeConfig 表示 runtime 接受 initialize 携带的结构化非敏感运行配置（runtime_config_v1）。
+	CapabilityRuntimeConfig Capability = "runtime_config"
 )
 
 const (
@@ -520,6 +522,7 @@ const (
 	hookResponseAckProtocolCapability        = "hook_response_ack_v1"
 	messageExecutionPolicyProtocolCapability = "message_execution_policy_v1"
 	runningInputProtocolCapability           = "running_input_v1"
+	runtimeConfigProtocolCapability          = protocol.CapabilityRuntimeConfigV1
 )
 
 // InternalContextBlock 表示下一轮可注入的内部上下文块。
@@ -576,6 +579,9 @@ func (c *sessionCore) supports(capability Capability) bool {
 		)
 	case CapabilityRunningInput:
 		return slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runningInputProtocolCapability)
+	case CapabilityRuntimeConfig:
+		return kind == RuntimeNXS &&
+			slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runtimeConfigProtocolCapability)
 	default:
 		if protocolCapability, ok := nxsSandboxProtocolCapability(capability); ok {
 			return kind == RuntimeNXS &&

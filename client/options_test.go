@@ -80,25 +80,44 @@ func TestOptionsWithRuntimeNXSResolvesCommandPath(t *testing.T) {
 func TestOptionsWithRuntimeNXSInjectsDefaultEnv(t *testing.T) {
 	config := NewOptions().WithRuntime(RuntimeNXS).WithCLIPath("nxs").processConfig()
 	want := map[string]string{
-		nxsAPIClearToolResultsEnvName:               "1",
-		nxsAPIClearToolUsesEnvName:                  "1",
-		nxsAPILocalClearToolHistoryEnvName:          "1",
-		nxsPromptCache1hAllowlistEnvName:            "repl_main_thread*,agent:*,sdk",
-		nxsAgentSDKDiagnosticsEnvName:               "",
 		nxsAgentSDKDiagnosticsStreamProgressEnvName: "0",
-		nxsAgentSDKDebugEnvName:                     "",
-		nxsAgentSDKProviderDebugBodyEnvName:         "",
 	}
 	for key, value := range want {
 		if config.Env[key] != value {
 			t.Fatalf("%s = %q, want %q; env=%+v", key, config.Env[key], value, config.Env)
 		}
 	}
-	if _, ok := config.Env[nxsCachedMicrocompactEnvName]; ok {
-		t.Fatalf("%s should require explicit cache-editing opt-in: env=%+v", nxsCachedMicrocompactEnvName, config.Env)
+	// 调试开关通过 UnsetEnv 真正移除，不再向 config.Env 注入空字符串占位。
+	for _, key := range []string{
+		nxsAgentSDKDiagnosticsEnvName,
+		nxsAgentSDKDebugEnvName,
+		nxsAgentSDKProviderDebugBodyEnvName,
+	} {
+		if _, exists := config.Env[key]; exists {
+			t.Fatalf("%s should be scrubbed via UnsetEnv, not set to empty string in Env: %+v", key, config.Env)
+		}
+		if !stringSliceContains(config.UnsetEnv, key) {
+			t.Fatalf("UnsetEnv = %+v, want %s", config.UnsetEnv, key)
+		}
 	}
-	if _, ok := config.Env[nxsPromptCache1hEligibleEnvName]; ok {
-		t.Fatalf("%s should require explicit host/user eligibility: env=%+v", nxsPromptCache1hEligibleEnvName, config.Env)
+	if _, exists := config.Env[processConfigDirEnv]; exists {
+		t.Fatalf("RuntimeNXS should not inject %s by default: env=%+v", processConfigDirEnv, config.Env)
+	}
+	for _, key := range []string{"NEXUS_CACHED_MICROCOMPACT", "NEXUS_PROMPT_CACHE_1H_ELIGIBLE"} {
+		if _, ok := config.Env[key]; ok {
+			t.Fatalf("%s should require explicit opt-in: env=%+v", key, config.Env)
+		}
+	}
+
+	// 工具历史清理默认值由 nxs 自身承接，bridge 不再注入。
+	for _, key := range []string{
+		"NEXUS_API_CLEAR_TOOL_RESULTS",
+		"NEXUS_API_CLEAR_TOOL_USES",
+		"NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY",
+	} {
+		if _, exists := config.Env[key]; exists {
+			t.Fatalf("bridge should not inject %s: %+v", key, config.Env)
+		}
 	}
 }
 
@@ -130,8 +149,8 @@ func TestRuntimeNXSCacheOptInDefaultsMatchClaude(t *testing.T) {
 	claudeConfig := NewOptions().WithRuntime(RuntimeClaude).WithCLIPath("claude").processConfig()
 	nxsConfig := NewOptions().WithRuntime(RuntimeNXS).WithCLIPath("nxs").processConfig()
 	for _, key := range []string{
-		nxsCachedMicrocompactEnvName,
-		nxsPromptCache1hEligibleEnvName,
+		"NEXUS_CACHED_MICROCOMPACT",
+		"NEXUS_PROMPT_CACHE_1H_ELIGIBLE",
 	} {
 		if _, ok := claudeConfig.Env[key]; ok {
 			t.Fatalf("RuntimeClaude %s should be unset by default: env=%+v", key, claudeConfig.Env)
@@ -147,25 +166,24 @@ func TestOptionsWithRuntimeNXSDoesNotEnableCachedMicrocompactForCustomAnthropicB
 		WithRuntime(RuntimeNXS).
 		WithCLIPath("nxs").
 		WithEnv(map[string]string{
-			anthropicBaseURLEnvName: "https://open.bigmodel.cn/api/anthropic/v1/messages",
+			"ANTHROPIC_BASE_URL": "https://open.bigmodel.cn/api/anthropic/v1/messages",
 		}).
 		processConfig()
-	if _, ok := config.Env[nxsCachedMicrocompactEnvName]; ok {
-		t.Fatalf("%s should require explicit cache-editing opt-in for custom Anthropic base URL; env=%+v", nxsCachedMicrocompactEnvName, config.Env)
+	if _, ok := config.Env["NEXUS_CACHED_MICROCOMPACT"]; ok {
+		t.Fatalf("NEXUS_CACHED_MICROCOMPACT should require explicit cache-editing opt-in for custom Anthropic base URL; env=%+v", config.Env)
 	}
 
 	config = NewOptions().
 		WithRuntime(RuntimeNXS).
 		WithCLIPath("nxs").
 		WithEnv(map[string]string{
-			anthropicBaseURLEnvName:      "https://open.bigmodel.cn/api/anthropic/v1/messages",
-			nxsCachedMicrocompactEnvName: "0",
+			"ANTHROPIC_BASE_URL":        "https://open.bigmodel.cn/api/anthropic/v1/messages",
+			"NEXUS_CACHED_MICROCOMPACT": "0",
 		}).
 		processConfig()
-	if config.Env[nxsCachedMicrocompactEnvName] != "0" {
-		t.Fatalf("%s explicit override = %q, want preserved 0; env=%+v",
-			nxsCachedMicrocompactEnvName,
-			config.Env[nxsCachedMicrocompactEnvName],
+	if config.Env["NEXUS_CACHED_MICROCOMPACT"] != "0" {
+		t.Fatalf("NEXUS_CACHED_MICROCOMPACT explicit override = %q, want preserved 0; env=%+v",
+			config.Env["NEXUS_CACHED_MICROCOMPACT"],
 			config.Env)
 	}
 
@@ -173,14 +191,13 @@ func TestOptionsWithRuntimeNXSDoesNotEnableCachedMicrocompactForCustomAnthropicB
 		WithRuntime(RuntimeNXS).
 		WithCLIPath("nxs").
 		WithEnv(map[string]string{
-			anthropicBaseURLEnvName:      "https://api.anthropic.com",
-			nxsCachedMicrocompactEnvName: "1",
+			"ANTHROPIC_BASE_URL":        "https://api.anthropic.com",
+			"NEXUS_CACHED_MICROCOMPACT": "1",
 		}).
 		processConfig()
-	if config.Env[nxsCachedMicrocompactEnvName] != "1" {
-		t.Fatalf("%s explicit override = %q, want preserved 1; env=%+v",
-			nxsCachedMicrocompactEnvName,
-			config.Env[nxsCachedMicrocompactEnvName],
+	if config.Env["NEXUS_CACHED_MICROCOMPACT"] != "1" {
+		t.Fatalf("NEXUS_CACHED_MICROCOMPACT explicit override = %q, want preserved 1; env=%+v",
+			config.Env["NEXUS_CACHED_MICROCOMPACT"],
 			config.Env)
 	}
 }
@@ -190,26 +207,26 @@ func TestOptionsWithRuntimeNXSAllowsDefaultEnvOverride(t *testing.T) {
 		WithRuntime(RuntimeNXS).
 		WithCLIPath("nxs").
 		WithEnv(map[string]string{
-			nxsCachedMicrocompactEnvName:                "0",
-			nxsAPIClearToolResultsEnvName:               "",
-			nxsAPILocalClearToolHistoryEnvName:          "0",
-			nxsPromptCache1hEligibleEnvName:             "0",
-			nxsPromptCache1hAllowlistEnvName:            "agent:*",
+			"NEXUS_CACHED_MICROCOMPACT":                 "0",
+			"NEXUS_API_CLEAR_TOOL_RESULTS":              "",
+			"NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY":        "0",
+			"NEXUS_PROMPT_CACHE_1H_ELIGIBLE":            "0",
+			"NEXUS_PROMPT_CACHE_1H_ALLOWLIST":           "agent:*",
 			nxsAgentSDKDiagnosticsEnvName:               "stderr",
 			nxsAgentSDKDiagnosticsStreamProgressEnvName: "1",
 		}).
 		processConfig()
-	if config.Env[nxsCachedMicrocompactEnvName] != "0" ||
-		config.Env[nxsAPIClearToolResultsEnvName] != "" ||
-		config.Env[nxsAPILocalClearToolHistoryEnvName] != "0" ||
-		config.Env[nxsPromptCache1hEligibleEnvName] != "0" ||
-		config.Env[nxsPromptCache1hAllowlistEnvName] != "agent:*" ||
+	if config.Env["NEXUS_CACHED_MICROCOMPACT"] != "0" ||
+		config.Env["NEXUS_API_CLEAR_TOOL_RESULTS"] != "" ||
+		config.Env["NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY"] != "0" ||
+		config.Env["NEXUS_PROMPT_CACHE_1H_ELIGIBLE"] != "0" ||
+		config.Env["NEXUS_PROMPT_CACHE_1H_ALLOWLIST"] != "agent:*" ||
 		config.Env[nxsAgentSDKDiagnosticsEnvName] != "stderr" ||
 		config.Env[nxsAgentSDKDiagnosticsStreamProgressEnvName] != "1" {
 		t.Fatalf("nxs default env override failed: %+v", config.Env)
 	}
-	if config.Env[nxsAPIClearToolUsesEnvName] != "1" {
-		t.Fatalf("nxs tool use clear default missing: %+v", config.Env)
+	if stringSliceContains(config.UnsetEnv, nxsAgentSDKDiagnosticsEnvName) {
+		t.Fatalf("explicitly overridden %s should not be in UnsetEnv: %+v", nxsAgentSDKDiagnosticsEnvName, config.UnsetEnv)
 	}
 }
 

@@ -70,6 +70,7 @@ func TestBuildInitializeRequestAdvertisesNXSProtocolCapabilities(t *testing.T) {
 		subagentControlProtocolCapability,
 		messageExecutionPolicyProtocolCapability,
 		runningInputProtocolCapability,
+		runtimeConfigProtocolCapability,
 		autoReviewProtocolCapability,
 		requiredSandboxProtocolCapability,
 		sandboxFileToolsProtocolCapability,
@@ -93,6 +94,34 @@ func TestBuildInitializeRequestAdvertisesNXSProtocolCapabilities(t *testing.T) {
 	claudeRequest := newSessionCore(Options{Runtime: RuntimeOptions{Kind: RuntimeClaude}}).buildInitializeRequest()
 	if len(claudeRequest.ProtocolCapabilities) != 0 {
 		t.Fatalf("claude protocol capabilities = %#v, want none", claudeRequest.ProtocolCapabilities)
+	}
+}
+
+func TestBuildInitializeRequestIncludesRuntimeConfigAndSupports(t *testing.T) {
+	window := 200000
+	enabled := true
+	opts := NewOptions().WithRuntime(RuntimeNXS).WithCLIPath("nxs").WithRuntimeConfig(&RuntimeConfig{
+		ModelMetadata: &RuntimeModelMetadataConfig{
+			ContextWindow:  &window,
+			SupportsVision: &enabled,
+		},
+	})
+	core := newSessionCore(opts)
+	request := core.buildInitializeRequest()
+	if request.RuntimeConfig == nil || request.RuntimeConfig.Version != 1 {
+		t.Fatalf("runtime_config = %#v, want version=1", request.RuntimeConfig)
+	}
+	if request.RuntimeConfig.ModelMetadata == nil || *request.RuntimeConfig.ModelMetadata.ContextWindow != 200000 {
+		t.Fatalf("model_metadata = %#v", request.RuntimeConfig.ModelMetadata)
+	}
+	if core.supports(CapabilityRuntimeConfig) {
+		t.Fatal("CapabilityRuntimeConfig should be false before initialize ack")
+	}
+	core.lifecycle.setInitializeResponse(initializeSnapshot{
+		ProtocolCapabilities: []string{runtimeConfigProtocolCapability},
+	})
+	if !core.supports(CapabilityRuntimeConfig) {
+		t.Fatal("CapabilityRuntimeConfig should be true after initialize ack")
 	}
 }
 

@@ -448,6 +448,29 @@ type CallbackOptions struct {
 	ProcessSignalHandler ProcessSignalHandler
 }
 
+// EnvInheritance 控制子进程如何继承宿主进程的环境变量。
+type EnvInheritance string
+
+const (
+	// EnvInheritDefault 继承宿主全部非凭据环境变量（默认，向后兼容）。
+	EnvInheritDefault EnvInheritance = ""
+	// EnvInheritMinimal 仅继承跨平台必需的 OS 基础变量（如 PATH/HOME/LANG/TMPDIR/Windows SystemRoot 等），
+	// 配合显式 Options.Env 与 UnsetEnv 彻底避免宿主壳层变量污染子进程。
+	EnvInheritMinimal EnvInheritance = "minimal"
+	// EnvInheritNone 不继承任何宿主环境变量，子进程只接收显式 Options.Env 与 SDK 入口标记。
+	EnvInheritNone EnvInheritance = "none"
+)
+
+// RuntimeConfig 及子配置类型是 protocol 中 runtime_config_v1 契约的公开别名。
+type (
+	RuntimeConfig                  = protocol.RuntimeConfig
+	RuntimeModelMetadataConfig     = protocol.RuntimeModelMetadataConfig
+	RuntimeContextCacheConfig      = protocol.RuntimeContextCacheConfig
+	RuntimeMemoryConfig            = protocol.RuntimeMemoryConfig
+	RuntimeInstructionsToolsConfig = protocol.RuntimeInstructionsToolsConfig
+	RuntimeDiagnosticsConfig       = protocol.RuntimeDiagnosticsConfig
+)
+
 // Options 表示 Nexus Agent SDK Go 客户端选项。
 type Options struct {
 	// ProcessSupervision 显式启用本机 macOS 精确生命周期。宿主为每个探测和正式
@@ -464,6 +487,7 @@ type Options struct {
 	Skills                 SkillOptions
 	Session                SessionOptions
 	Runtime                RuntimeOptions
+	RuntimeConfig          *RuntimeConfig
 	Agent                  string
 	Agents                 map[string]agent.Definition
 	Model                  string
@@ -478,6 +502,8 @@ type Options struct {
 	SettingsObject         map[string]any
 	ToolConfig             *ToolConfig
 	Env                    map[string]string
+	EnvInheritance         EnvInheritance
+	UnsetEnv               []string
 	Executable             string
 	ExecutableArgs         []string
 	PathToExecutable       string

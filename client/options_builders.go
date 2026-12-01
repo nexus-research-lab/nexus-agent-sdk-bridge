@@ -431,6 +431,31 @@ func (o Options) AddEnv(key string, value string) Options {
 	return o
 }
 
+// WithEnvInheritance 设置子进程环境变量继承策略（default / minimal / none）。
+func (o Options) WithEnvInheritance(mode EnvInheritance) Options {
+	o.EnvInheritance = mode
+	return o
+}
+
+// WithUnsetEnv 设置需要从继承环境中显式移除的变量名列表（真正删除键，而非传空串）。
+// 若同一键同时出现在显式 Options.Env 中，显式 Env 优先。
+func (o Options) WithUnsetEnv(keys ...string) Options {
+	o.UnsetEnv = append([]string(nil), keys...)
+	return o
+}
+
+// AddUnsetEnv 追加一个需要从继承环境中显式移除的变量名。
+func (o Options) AddUnsetEnv(key string) Options {
+	o.UnsetEnv = append(append([]string(nil), o.UnsetEnv...), key)
+	return o
+}
+
+// WithRuntimeConfig 设置通过 nxs initialize runtime_config_v1 下发的结构化非敏感运行配置。
+func (o Options) WithRuntimeConfig(config *RuntimeConfig) Options {
+	o.RuntimeConfig = config.Clone()
+	return o
+}
+
 // WithExtraArgs 批量设置额外参数。
 func (o Options) WithExtraArgs(args map[string]string) Options {
 	o.ExtraArgs = cloneStringMap(args)

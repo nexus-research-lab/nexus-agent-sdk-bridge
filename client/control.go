@@ -260,18 +260,26 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		Subtype: "initialize",
 	}
 	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
-		capabilities := make([]string, 0, 5+len(nxsSandboxCapabilitySpecs))
+		capabilities := make([]string, 0, 6+len(nxsSandboxCapabilitySpecs))
 		capabilities = append(capabilities,
 			hookResponseAckProtocolCapability,
 			subagentControlProtocolCapability,
 			messageExecutionPolicyProtocolCapability,
 			runningInputProtocolCapability,
+			runtimeConfigProtocolCapability,
 			autoReviewProtocolCapability,
 		)
 		for _, spec := range nxsSandboxCapabilitySpecs {
 			capabilities = append(capabilities, spec.protocolCapability)
 		}
 		request.ProtocolCapabilities = capabilities
+		if opts.RuntimeConfig != nil {
+			cfg := opts.RuntimeConfig.Clone()
+			if cfg.Version == 0 {
+				cfg.Version = 1
+			}
+			request.RuntimeConfig = cfg
+		}
 	}
 
 	if opts.Sandbox != nil && opts.Sandbox.RequireSandbox {

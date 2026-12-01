@@ -413,13 +413,6 @@ const (
 	processFileCheckpointingEnv = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 	processOAuthRefreshEnv      = "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"
 
-	anthropicBaseURLEnvName                     = "ANTHROPIC_BASE_URL"
-	nxsCachedMicrocompactEnvName                = "NEXUS_CACHED_MICROCOMPACT"
-	nxsAPIClearToolResultsEnvName               = "NEXUS_API_CLEAR_TOOL_RESULTS"
-	nxsAPIClearToolUsesEnvName                  = "NEXUS_API_CLEAR_TOOL_USES"
-	nxsAPILocalClearToolHistoryEnvName          = "NEXUS_API_LOCAL_CLEAR_TOOL_HISTORY"
-	nxsPromptCache1hEligibleEnvName             = "NEXUS_PROMPT_CACHE_1H_ELIGIBLE"
-	nxsPromptCache1hAllowlistEnvName            = "NEXUS_PROMPT_CACHE_1H_ALLOWLIST"
 	nxsAgentSDKDiagnosticsEnvName               = "NEXUS_AGENT_SDK_DIAGNOSTICS"
 	nxsAgentSDKDiagnosticsStreamProgressEnvName = "NEXUS_AGENT_SDK_DIAGNOSTICS_STREAM_PROGRESS"
 	nxsAgentSDKDebugEnvName                     = "NEXUS_AGENT_SDK_DEBUG"
@@ -452,13 +445,15 @@ func buildDirectConnectTransportConfig(o resolvedOptions) (transport.DirectConne
 func buildProcessTransportConfig(o resolvedOptions) transport.ProcessConfig {
 	processEnv := buildProcessTransportEnv(o)
 	return transport.ProcessConfig{
-		Supervision:   o.ProcessSupervision,
-		CommandPath:   processCommandPath(o),
-		CWD:           o.CWD,
-		User:          o.User,
-		MaxBufferSize: o.MaxBufferSize,
-		Args:          buildProcessTransportArgs(o),
-		Env:           processEnv,
+		Supervision:    o.ProcessSupervision,
+		CommandPath:    processCommandPath(o),
+		CWD:            o.CWD,
+		User:           o.User,
+		MaxBufferSize:  o.MaxBufferSize,
+		Args:           buildProcessTransportArgs(o),
+		Env:            processEnv,
+		EnvInheritance: string(o.EnvInheritance),
+		UnsetEnv:       buildProcessTransportUnsetEnv(o),
 		RequireClaudeRestricted: normalizedRuntimeKind(o.RuntimeKind) == RuntimeClaude &&
 			(o.Sandbox != nil && o.Sandbox.RequireClaudeRestricted),
 		RequireClaudeNativeSandbox: normalizedRuntimeKind(o.RuntimeKind) == RuntimeClaude &&
@@ -476,8 +471,13 @@ func buildProcessTransportEnv(o resolvedOptions) map[string]string {
 		processEnv[key] = value
 	}
 	applyNXSRuntimeDefaultEnv(processEnv, o)
-	processEnv[nexusConfigDirEnv] = resolveConfigDir(processEnv)
-	processEnv[processConfigDirEnv] = processEnv[nexusConfigDirEnv]
+	configDir := resolveConfigDir(processEnv)
+	processEnv[nexusConfigDirEnv] = configDir
+	// 仅 Claude Code 需要 CLAUDE_CONFIG_DIR 契约变量；nxs 只读 NEXUS_CONFIG_DIR
+	// （调用方若在 o.Env 中显式传入 CLAUDE_CONFIG_DIR 仍会原样保留）。
+	if normalizedRuntimeKind(o.RuntimeKind) == RuntimeClaude {
+		processEnv[processConfigDirEnv] = configDir
+	}
 	if o.EnableFileCheckpointing {
 		processEnv[processFileCheckpointingEnv] = "true"
 	}
@@ -487,18 +487,32 @@ func buildProcessTransportEnv(o resolvedOptions) map[string]string {
 	return processEnv
 }
 
+func buildProcessTransportUnsetEnv(o resolvedOptions) []string {
+	keys := append([]string(nil), o.UnsetEnv...)
+	if normalizedRuntimeKind(o.RuntimeKind) == RuntimeNXS {
+		// 通过真正的 UnsetEnv 移除宿主继承的调试开关，而不是注入空字符串占位污染子进程环境。
+		for _, key := range []string{
+			nxsAgentSDKDiagnosticsEnvName,
+			nxsAgentSDKDebugEnvName,
+			nxsAgentSDKProviderDebugBodyEnvName,
+		} {
+			if _, explicit := o.Env[key]; !explicit {
+				keys = append(keys, key)
+			}
+		}
+	}
+	normalized := normalizeEnvKeyList(keys)
+	sort.Strings(normalized)
+	return normalized
+}
+
 func applyNXSRuntimeDefaultEnv(env map[string]string, o resolvedOptions) {
 	if normalizedRuntimeKind(o.RuntimeKind) != RuntimeNXS {
 		return
 	}
-	setDefaultProcessEnv(env, nxsAPIClearToolResultsEnvName, "1")
-	setDefaultProcessEnv(env, nxsAPIClearToolUsesEnvName, "1")
-	setDefaultProcessEnv(env, nxsAPILocalClearToolHistoryEnvName, "1")
-	setDefaultProcessEnv(env, nxsPromptCache1hAllowlistEnvName, "repl_main_thread*,agent:*,sdk")
-	setDefaultProcessEnv(env, nxsAgentSDKDiagnosticsEnvName, "")
-	setDefaultProcessEnv(env, nxsAgentSDKDiagnosticsStreamProgressEnvName, "0")
-	setDefaultProcessEnv(env, nxsAgentSDKDebugEnvName, "")
-	setDefaultProcessEnv(env, nxsAgentSDKProviderDebugBodyEnvName, "")
+	if o.RuntimeConfig == nil || o.RuntimeConfig.Diagnostics == nil || o.RuntimeConfig.Diagnostics.StreamProgress == nil {
+		setDefaultProcessEnv(env, nxsAgentSDKDiagnosticsStreamProgressEnvName, "0")
+	}
 }
 
 func setDefaultProcessEnv(env map[string]string, key string, value string) {

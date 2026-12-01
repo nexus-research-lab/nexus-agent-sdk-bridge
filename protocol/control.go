@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
@@ -10,6 +11,90 @@ import (
 
 // CapabilitySandboxSettingsWritesV1 是 nxs 普通配置受控写入的 initialize 能力名。
 const CapabilitySandboxSettingsWritesV1 = "sandbox_settings_writes_v1"
+
+// CapabilityRuntimeConfigV1 是 nxs initialize 结构化非敏感运行配置的能力名。
+const CapabilityRuntimeConfigV1 = "runtime_config_v1"
+
+// RuntimeConfig 表示 initialize 携带的版本化非敏感运行时配置。
+// 它只承载模型元数据、上下文/缓存、记忆开关、指令/工具与单会话诊断等非敏感项，
+// 不承载任何 Provider 凭据或 OS/沙箱路径边界。
+type RuntimeConfig struct {
+	Version              int                             `json:"version"`
+	ModelMetadata        *RuntimeModelMetadataConfig     `json:"model_metadata,omitempty"`
+	ContextAndCache      *RuntimeContextCacheConfig      `json:"context_and_cache,omitempty"`
+	Memory               *RuntimeMemoryConfig            `json:"memory,omitempty"`
+	InstructionsAndTools *RuntimeInstructionsToolsConfig `json:"instructions_and_tools,omitempty"`
+	Diagnostics          *RuntimeDiagnosticsConfig       `json:"diagnostics,omitempty"`
+}
+
+// RuntimeModelMetadataConfig 表示模型能力元数据与派生模型别名。
+type RuntimeModelMetadataConfig struct {
+	ContextWindow         *int    `json:"context_window,omitempty"`
+	MaxOutputTokens       *int    `json:"max_output_tokens,omitempty"`
+	SupportsVision        *bool   `json:"supports_vision,omitempty"`
+	MultimodalUserContent *bool   `json:"multimodal_user_content,omitempty"`
+	MultimodalToolResult  *bool   `json:"multimodal_tool_result,omitempty"`
+	RemoteImageURL        *bool   `json:"remote_image_url,omitempty"`
+	SubagentModel         *string `json:"subagent_model,omitempty"`
+	BackgroundModel       *string `json:"background_model,omitempty"`
+	PlanModel             *string `json:"plan_model,omitempty"`
+}
+
+// RuntimeContextCacheConfig 表示上下文压缩与缓存策略。
+type RuntimeContextCacheConfig struct {
+	AutoCompactPctOverride     *int    `json:"autocompact_pct_override,omitempty"`
+	APIClearToolResults        *bool   `json:"api_clear_tool_results,omitempty"`
+	APIClearToolUses           *bool   `json:"api_clear_tool_uses,omitempty"`
+	APILocalClearToolHistory   *bool   `json:"local_clear_tool_history,omitempty"`
+	PromptCache1hAllowlist     *string `json:"prompt_cache_1h_allowlist,omitempty"`
+	CachedMicrocompact         *bool   `json:"cached_microcompact,omitempty"`
+	OpenAIPromptCache          *bool   `json:"openai_prompt_cache,omitempty"`
+	OpenAIPromptCacheMode      *string `json:"openai_prompt_cache_mode,omitempty"`
+	OpenAIPromptCacheTTL       *string `json:"openai_prompt_cache_ttl,omitempty"`
+	OpenAIPromptCacheRetention *string `json:"openai_prompt_cache_retention,omitempty"`
+}
+
+// RuntimeMemoryConfig 表示长期记忆抽取与 AutoDream 开关。
+type RuntimeMemoryConfig struct {
+	AutoMemoryExtraction *bool   `json:"auto_memory_extraction,omitempty"`
+	AutoDream            *bool   `json:"auto_dream,omitempty"`
+	AutoDreamWakeMode    *string `json:"auto_dream_wake_mode,omitempty"`
+}
+
+// RuntimeInstructionsToolsConfig 表示指令加载与工具可见性开关。
+type RuntimeInstructionsToolsConfig struct {
+	DisableProjectInstructions *bool           `json:"disable_project_instructions,omitempty"`
+	WorkspaceInstructionFiles  *[]string       `json:"workspace_instruction_files,omitempty"`
+	EnableToolSearch           *bool           `json:"enable_tool_search,omitempty"`
+	HostSubagentControl        *bool           `json:"host_subagent_control,omitempty"`
+	UsePowerShellTool          *bool           `json:"use_powershell_tool,omitempty"`
+	WebSearch                  json.RawMessage `json:"web_search,omitempty"`
+}
+
+// RuntimeDiagnosticsConfig 表示单会话诊断与调试追踪开关。
+type RuntimeDiagnosticsConfig struct {
+	TraceJSONL        *bool   `json:"trace_jsonl,omitempty"`
+	StderrDiagnostics *bool   `json:"stderr_diagnostics,omitempty"`
+	StreamProgress    *bool   `json:"stream_progress,omitempty"`
+	ProviderDebugBody *string `json:"provider_debug_body,omitempty"`
+}
+
+// Clone 深拷贝 RuntimeConfig，避免调用方后续修改污染会话快照。
+// 经 JSON 往返实现，新增字段无需同步维护拷贝逻辑。
+func (c *RuntimeConfig) Clone() *RuntimeConfig {
+	if c == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		panic(fmt.Sprintf("protocol: clone runtime config: %v", err))
+	}
+	result := &RuntimeConfig{}
+	if err := json.Unmarshal(encoded, result); err != nil {
+		panic(fmt.Sprintf("protocol: clone runtime config: %v", err))
+	}
+	return result
+}
 
 // ControlRequestEnvelope 表示控制请求包。
 type ControlRequestEnvelope struct {
@@ -43,6 +128,7 @@ type ControlRequest struct {
 	Operation                 string                 `json:"operation,omitempty"`
 	Subtype                   string                 `json:"subtype"`
 	ProtocolCapabilities      []string               `json:"protocol_capabilities,omitempty"`
+	RuntimeConfig             *RuntimeConfig         `json:"runtime_config,omitempty"`
 	Reason                    string                 `json:"reason,omitempty"`
 	Hooks                     map[string]any         `json:"hooks,omitempty"`
 	Agents                    map[string]any         `json:"agents,omitempty"`

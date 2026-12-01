@@ -118,15 +118,24 @@ func (e *StdoutDecodeError) Unwrap() error {
 	return e.Err
 }
 
+// 环境变量继承策略常量；与公开 client.EnvInheritance 一一对应。
+const (
+	EnvInheritDefault = ""
+	EnvInheritMinimal = "minimal"
+	EnvInheritNone    = "none"
+)
+
 // ProcessConfig 表示子进程传输配置。
 type ProcessConfig struct {
-	Supervision   supervision.Factory
-	CommandPath   string
-	CWD           string
-	User          string
-	MaxBufferSize int
-	Args          []string
-	Env           map[string]string
+	Supervision    supervision.Factory
+	CommandPath    string
+	CWD            string
+	User           string
+	MaxBufferSize  int
+	Args           []string
+	Env            map[string]string
+	EnvInheritance string
+	UnsetEnv       []string
 	// RequireClaudeRestricted makes process admission verify that the selected
 	// Claude CLI accepts the native restricted launch contract before the
 	// stream-json process is started. It is deliberately separate from the nxs
@@ -294,7 +303,13 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 
 	cmd := exec.Command(command.executable, command.arguments(m.config.Args)...)
 	cmd.Dir = m.config.CWD
-	cmd.Env = buildEnvironment(m.config.Env, m.config.CWD, m.config.ControlWireDialect)
+	cmd.Env = buildEnvironmentWithPolicy(
+		m.config.Env,
+		m.config.UnsetEnv,
+		m.config.EnvInheritance,
+		m.config.CWD,
+		m.config.ControlWireDialect,
+	)
 	if err := applyCommandUser(cmd, m.config.User); err != nil {
 		return err
 	}
@@ -355,7 +370,7 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 		"command_path": command.path,
 		"cwd":          m.config.CWD,
 		"pid":          cmd.Process.Pid,
-		"args":         append([]string(nil), m.config.Args...),
+		"args":         RedactDiagnosticArgs(m.config.Args),
 	}
 	if !strings.EqualFold(command.path, command.executable) {
 		attributes["launcher_path"] = command.executable
@@ -1278,7 +1293,17 @@ func (m *ProcessManager) emitDiagnostic(event string, attributes map[string]any)
 }
 
 func buildEnvironment(overrides map[string]string, cwd string, dialect ControlWireDialect) []string {
-	return buildEnvironmentForPlatform(os.Environ(), overrides, cwd, dialect, runtime.GOOS)
+	return buildEnvironmentWithPolicy(overrides, nil, EnvInheritDefault, cwd, dialect)
+}
+
+func buildEnvironmentWithPolicy(
+	overrides map[string]string,
+	unset []string,
+	inheritance string,
+	cwd string,
+	dialect ControlWireDialect,
+) []string {
+	return buildEnvironmentForPlatformWithPolicy(os.Environ(), overrides, unset, inheritance, cwd, dialect, runtime.GOOS)
 }
 
 type processEnvironmentEntry struct {
@@ -1293,6 +1318,18 @@ func buildEnvironmentForPlatform(
 	dialect ControlWireDialect,
 	platform string,
 ) []string {
+	return buildEnvironmentForPlatformWithPolicy(baseEnvironment, overrides, nil, EnvInheritDefault, cwd, dialect, platform)
+}
+
+func buildEnvironmentForPlatformWithPolicy(
+	baseEnvironment []string,
+	overrides map[string]string,
+	unset []string,
+	inheritance string,
+	cwd string,
+	dialect ControlWireDialect,
+	platform string,
+) []string {
 	environment := map[string]processEnvironmentEntry{}
 	setEnvironment := func(key string, value string) {
 		environment[processEnvironmentKey(key, platform)] = processEnvironmentEntry{key: key, value: value}
@@ -1301,22 +1338,27 @@ func buildEnvironmentForPlatform(
 		delete(environment, processEnvironmentKey(key, platform))
 	}
 
-	for _, entry := range baseEnvironment {
-		key, value, ok := splitProcessEnvironmentEntry(entry)
-		if !ok {
-			continue
+	if inheritance != EnvInheritNone {
+		for _, entry := range baseEnvironment {
+			key, value, ok := splitProcessEnvironmentEntry(entry)
+			if !ok {
+				continue
+			}
+			// The Bridge is also usable without Nexus. Never let a standalone
+			// caller accidentally lend the child process credentials inherited
+			// from the host shell. Explicit typed overrides are applied below and
+			// remain the only way to project the selected Provider credential.
+			if inheritedProcessEnvironmentSecretKey(key) {
+				continue
+			}
+			if processEnvironmentKey(key, platform) == processEnvironmentKey("CLAUDECODE", platform) {
+				continue
+			}
+			if inheritance == EnvInheritMinimal && !minimalInheritedEnvironmentKey(key, platform) {
+				continue
+			}
+			setEnvironment(key, value)
 		}
-		// The Bridge is also usable without Nexus. Never let a standalone
-		// caller accidentally lend the child process credentials inherited
-		// from the host shell. Explicit typed overrides are applied below and
-		// remain the only way to project the selected Provider credential.
-		if inheritedProcessEnvironmentSecretKey(key) {
-			continue
-		}
-		if processEnvironmentKey(key, platform) == processEnvironmentKey("CLAUDECODE", platform) {
-			continue
-		}
-		setEnvironment(key, value)
 	}
 
 	if dialect == ControlWireDialectNXS {
@@ -1330,6 +1372,12 @@ func buildEnvironmentForPlatform(
 	}
 	if cwd != "" {
 		setEnvironment("PWD", cwd)
+	}
+	// 先按 UnsetEnv 真正移除继承变量，再应用显式 overrides（确保显式 Env 优先）。
+	for _, key := range unset {
+		if trimmed := strings.TrimSpace(key); trimmed != "" {
+			deleteEnvironment(trimmed)
+		}
 	}
 	for _, entry := range selectProcessEnvironmentOverrides(overrides, platform) {
 		setEnvironment(entry.key, entry.value)
@@ -1346,6 +1394,89 @@ func buildEnvironmentForPlatform(
 		results = append(results, fmt.Sprintf("%s=%s", entry.key, entry.value))
 	}
 	return results
+}
+
+// minimalInheritedEnvironmentKey 返回 EnvInheritMinimal 模式下允许从宿主继承的 OS 基础变量。
+func minimalInheritedEnvironmentKey(key string, platform string) bool {
+	normalized := strings.ToUpper(strings.TrimSpace(key))
+	if normalized == "" {
+		return false
+	}
+	if platform == "windows" {
+		switch normalized {
+		case "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "OS",
+			"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+			"PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+			"COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+			"TEMP", "TMP", "USERNAME", "USERDOMAIN", "COMPUTERNAME",
+			"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "TZ":
+			return true
+		default:
+			return false
+		}
+	}
+	if strings.HasPrefix(normalized, "LC_") {
+		return true
+	}
+	switch normalized {
+	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM",
+		"TMPDIR", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR":
+		return true
+	default:
+		return false
+	}
+}
+
+// RedactDiagnosticArgs 在发出 process_start 诊断事件前脱敏敏感参数值，
+// 防止 system prompt、settings JSON、MCP 配置或目录路径进入日志。
+func RedactDiagnosticArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(args))
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		flagName := strings.TrimSpace(arg)
+		hasInline := false
+		if eq := strings.Index(flagName, "="); eq >= 0 {
+			flagName = strings.TrimSpace(flagName[:eq])
+			hasInline = true
+		}
+		if DiagnosticArgValueShouldBeRedacted(flagName) {
+			if hasInline {
+				result = append(result, flagName+"=<redacted>")
+				continue
+			}
+			result = append(result, arg)
+			if index+1 < len(args) {
+				result = append(result, "<redacted>")
+				index++
+			}
+			continue
+		}
+		result = append(result, arg)
+	}
+	return result
+}
+
+// DiagnosticArgValueShouldBeRedacted 是启动参数脱敏名单的唯一来源，供快照与诊断共用。
+func DiagnosticArgValueShouldBeRedacted(flag string) bool {
+	flag = strings.TrimSpace(flag)
+	switch flag {
+	case "--system-prompt",
+		"--append-system-prompt",
+		"--system-prompt-file",
+		"--append-system-prompt-file",
+		"--settings",
+		"--mcp-config",
+		"--json-schema",
+		"--add-dir",
+		"--debug-file":
+		return true
+	default:
+		return false
+	}
 }
 
 // inheritedProcessEnvironmentSecretKey identifies environment names that are
