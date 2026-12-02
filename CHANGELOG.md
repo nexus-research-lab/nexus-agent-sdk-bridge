@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
 ### Added
 
 - Add `SessionControl.SetEffort(ctx, EffortLevel)` and `client.ParseEffortLevel` along with `protocol.ControlRequest.Effort` (`*string`) so hosts can change or reset (`""`) session-level reasoning effort mid-session via `set_effort`, persist the updated level into session options for reconnects, and surface errors cleanly when a runtime does not support `set_effort`.
