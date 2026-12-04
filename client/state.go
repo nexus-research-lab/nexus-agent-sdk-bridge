@@ -656,7 +656,7 @@ const (
 	messageExecutionPolicyProtocolCapability = "message_execution_policy_v1"
 	runningInputProtocolCapability           = "running_input_v1"
 	runtimeConfigProtocolCapability          = protocol.CapabilityRuntimeConfigV1
-	baseSystemPromptProtocolCapability       = "base_system_prompt_v1"
+	baseSystemPromptProtocolCapability       = protocol.CapabilityBaseSystemPromptV1
 )
 
 // InternalContextBlock 表示下一轮可注入的内部上下文块。

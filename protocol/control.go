@@ -15,6 +15,9 @@ const CapabilitySandboxSettingsWritesV1 = "sandbox_settings_writes_v1"
 // CapabilityRuntimeConfigV1 是 nxs initialize 结构化非敏感运行配置的能力名。
 const CapabilityRuntimeConfigV1 = "runtime_config_v1"
 
+// CapabilityBaseSystemPromptV1 是 nxs 按 SystemOptions.Base 替换内置静态底座提示词的能力名。
+const CapabilityBaseSystemPromptV1 = "base_system_prompt_v1"
+
 // RuntimeConfig 表示 initialize 携带的版本化非敏感运行时配置。
 // 它只承载模型元数据、上下文/缓存、记忆开关、指令/工具与单会话诊断等非敏感项，
 // 不承载任何 Provider 凭据或 OS/沙箱路径边界。
