@@ -177,7 +177,7 @@ func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[str
 		return ErrNotConnected
 	}
 	opts := c.optionsSnapshot()
-	if normalizedRuntimeKind(opts.Runtime.Kind) != RuntimeNXS {
+	if !c.supports(CapabilityUpdateEnvironment) {
 		return ErrUnsupportedCapability
 	}
 	if len(environment) == 0 {

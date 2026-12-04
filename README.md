@@ -85,9 +85,8 @@ fmt.Println(result.Result)
 ```
 
 Check `session.Supports(capability)` before invoking optional runtime controls
-instead of branching on runtime names. See the [runtime contract](./docs/runtime-contract.md)
-for capability negotiation, sandbox contracts, lifecycle semantics, and macOS
-host supervision.
+instead of branching on runtime names. Capability declarations, sandbox specs,
+and lifecycle contracts are defined directly in package GoDoc (`client`, `protocol`, `supervision`).
 
 ## Public packages
 
@@ -107,8 +106,6 @@ Packages under `internal/` are implementation details and not supported imports.
 
 ## Documentation
 
-- [Documentation index](./docs/README.md)
-- [Runtime contract](./docs/runtime-contract.md)
 - [Go package reference](https://pkg.go.dev/github.com/nexus-research-lab/nexus-agent-sdk-bridge)
 - [Changelog](./CHANGELOG.md)
 
