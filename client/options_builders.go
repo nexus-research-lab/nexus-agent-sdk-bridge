@@ -81,6 +81,12 @@ func (o Options) WithSystemPrompt(prompt string) Options {
 	return o
 }
 
+// WithBaseSystemPrompt 替换 nxs 内置静态底座提示词，保留动态段与追加段；Claude runtime 忽略。
+func (o Options) WithBaseSystemPrompt(prompt string) Options {
+	o.System.Base = prompt
+	return o
+}
+
 // WithSystemPromptFile 设置系统提示词文件。
 func (o Options) WithSystemPromptFile(path string) Options {
 	o.System.File = path

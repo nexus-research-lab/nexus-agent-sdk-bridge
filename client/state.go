@@ -629,6 +629,8 @@ const (
 	CapabilityRunningInput Capability = "running_input"
 	// CapabilityRuntimeConfig 表示 runtime 接受 initialize 携带的结构化非敏感运行配置（runtime_config_v1）。
 	CapabilityRuntimeConfig Capability = "runtime_config"
+	// CapabilityBaseSystemPrompt 表示 runtime 已按 SystemOptions.Base 替换内置静态底座（base_system_prompt_v1）。
+	CapabilityBaseSystemPrompt Capability = "base_system_prompt"
 )
 
 const (
@@ -654,6 +656,7 @@ const (
 	messageExecutionPolicyProtocolCapability = "message_execution_policy_v1"
 	runningInputProtocolCapability           = "running_input_v1"
 	runtimeConfigProtocolCapability          = protocol.CapabilityRuntimeConfigV1
+	baseSystemPromptProtocolCapability       = "base_system_prompt_v1"
 )
 
 // InternalContextBlock 表示下一轮可注入的内部上下文块。
@@ -713,6 +716,9 @@ func (c *sessionCore) supports(capability Capability) bool {
 	case CapabilityRuntimeConfig:
 		return kind == RuntimeNXS &&
 			slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runtimeConfigProtocolCapability)
+	case CapabilityBaseSystemPrompt:
+		return kind == RuntimeNXS &&
+			slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, baseSystemPromptProtocolCapability)
 	default:
 		if protocolCapability, ok := nxsSandboxProtocolCapability(capability); ok {
 			return kind == RuntimeNXS &&

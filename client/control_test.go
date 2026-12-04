@@ -63,6 +63,20 @@ func TestHandleControlRequestMarksTransportFailedWhenResponseWriteFails(t *testi
 	}
 }
 
+func TestBuildInitializeRequestCarriesBaseSystemPromptForNXSOnly(t *testing.T) {
+	options := Options{}.WithBaseSystemPrompt(" front desk ")
+	if got := newSessionCore(options).buildInitializeRequest().BaseSystemPrompt; got != "front desk" {
+		t.Fatalf("nxs baseSystemPrompt = %q", got)
+	}
+	if got := newSessionCore(options.WithSystemPrompt("full")).buildInitializeRequest().BaseSystemPrompt; got != "" {
+		t.Fatalf("full system prompt must win over base, got %q", got)
+	}
+	options.Runtime.Kind = RuntimeClaude
+	if got := newSessionCore(options).buildInitializeRequest().BaseSystemPrompt; got != "" {
+		t.Fatalf("claude runtime must not receive baseSystemPrompt, got %q", got)
+	}
+}
+
 func TestBuildInitializeRequestAdvertisesNXSProtocolCapabilities(t *testing.T) {
 	nxsRequest := newSessionCore(Options{}).buildInitializeRequest()
 	if !reflect.DeepEqual(nxsRequest.ProtocolCapabilities, []string{
@@ -72,6 +86,7 @@ func TestBuildInitializeRequestAdvertisesNXSProtocolCapabilities(t *testing.T) {
 		runningInputProtocolCapability,
 		runtimeConfigProtocolCapability,
 		autoReviewProtocolCapability,
+		baseSystemPromptProtocolCapability,
 		requiredSandboxProtocolCapability,
 		sandboxFileToolsProtocolCapability,
 		sandboxSearchToolsProtocolCapability,

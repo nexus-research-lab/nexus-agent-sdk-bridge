@@ -137,6 +137,7 @@ type ControlRequest struct {
 	JSONSchema                map[string]any         `json:"jsonSchema,omitempty"`
 	Payload                   map[string]any         `json:"payload,omitempty"`
 	SystemPrompt              string                 `json:"systemPrompt,omitempty"`
+	BaseSystemPrompt          string                 `json:"baseSystemPrompt,omitempty"`
 	AppendSystemPrompt        string                 `json:"appendSystemPrompt,omitempty"`
 	AppendSystemPromptStatic  string                 `json:"appendSystemPromptStatic,omitempty"`
 	AppendSystemPromptDynamic string                 `json:"appendSystemPromptDynamic,omitempty"`

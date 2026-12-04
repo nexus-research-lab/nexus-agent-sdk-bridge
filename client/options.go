@@ -265,6 +265,9 @@ type SystemOptions struct {
 	Text   string
 	File   string
 	Preset *SystemPromptPreset
+	// Base 只替换 nxs 内置的静态底座提示词，保留其记忆、环境等动态段与 Append 段；
+	// 仅 nxs runtime 支持（base_system_prompt_v1），Claude runtime 忽略。Text 设置时不生效。
+	Base   string
 	Append string
 	// AppendStatic 与 AppendDynamic 分别进入 prompt cache 的稳定段和动态段。
 	AppendStatic           string
