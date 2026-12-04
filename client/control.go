@@ -260,7 +260,7 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		Subtype: "initialize",
 	}
 	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
-		capabilities := make([]string, 0, 6+len(nxsSandboxCapabilitySpecs))
+		capabilities := make([]string, 0, 7+len(nxsSandboxCapabilitySpecs))
 		capabilities = append(capabilities,
 			hookResponseAckProtocolCapability,
 			subagentControlProtocolCapability,
@@ -268,6 +268,7 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 			runningInputProtocolCapability,
 			runtimeConfigProtocolCapability,
 			autoReviewProtocolCapability,
+			baseSystemPromptProtocolCapability,
 		)
 		for _, spec := range nxsSandboxCapabilitySpecs {
 			capabilities = append(capabilities, spec.protocolCapability)
@@ -315,6 +316,9 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		request.AppendSystemPrompt = appendPrompt
 	}
 	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
+		if base := strings.TrimSpace(opts.System.Base); base != "" && opts.System.Text == "" {
+			request.BaseSystemPrompt = base
+		}
 		if staticPrompt := strings.TrimSpace(opts.System.AppendStatic); staticPrompt != "" {
 			request.AppendSystemPromptStatic = staticPrompt
 		}

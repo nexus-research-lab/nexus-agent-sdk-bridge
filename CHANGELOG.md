@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add `SystemOptions.Base` / `Options.WithBaseSystemPrompt` and `protocol.ControlRequest.BaseSystemPrompt`. For nxs, the base prompt goes out in `initialize` as `baseSystemPrompt` and replaces only nxs's built-in static base prompt. nxs keeps its memory, environment and other dynamic sections and the append sections. `client.CapabilityBaseSystemPrompt` (`base_system_prompt_v1`) reports whether the runtime applied it. A full `System.Text` takes precedence. The Claude runtime ignores the base prompt.
+
 ## [0.3.1] - 2026-12-02
 
 ### Added
