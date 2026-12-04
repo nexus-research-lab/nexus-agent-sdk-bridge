@@ -411,3 +411,36 @@ func TestProtocolCapabilitiesDeclaredInProtocolPackage(t *testing.T) {
 		}
 	}
 }
+
+// TestNoGEBProtocolBoilerplate 禁止在 doc.go 中重新引入 L2/[PROTOCOL]/成员清单模板。
+func TestNoGEBProtocolBoilerplate(t *testing.T) {
+	root := repoRoot(t)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			name := entry.Name()
+			if name == ".git" || name == "vendor" || name == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Name() != "doc.go" {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		text := string(raw)
+		if strings.Contains(text, "L2 |") || strings.Contains(text, "[PROTOCOL]:") || strings.Contains(text, "成员清单") {
+			rel, _ := filepath.Rel(root, path)
+			t.Errorf("%s contains retired GEB L2/[PROTOCOL] boilerplate; keep concise standard GoDoc only", filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
