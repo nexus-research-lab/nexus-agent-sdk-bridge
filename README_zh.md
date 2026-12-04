@@ -83,8 +83,7 @@ fmt.Println(result.Result)
 ```
 
 调用可选控制面能力前请先检查 `session.Supports(capability)`，不要按 runtime 名称猜测。
-完整能力协商、沙箱合同、生命周期边界与 macOS 宿主进程监督详见
-[Runtime 契约](./docs/runtime-contract.zh-CN.md)。
+完整能力协商、沙箱合同、生命周期边界与 macOS 宿主进程监督以 `client`、`protocol`、`supervision` 包的 GoDoc 与测试合同为准。
 
 ## 公开 Package
 
@@ -104,8 +103,6 @@ fmt.Println(result.Result)
 
 ## 文档
 
-- [文档索引](./docs/README.md)
-- [Runtime 契约](./docs/runtime-contract.zh-CN.md)
 - [Go package reference](https://pkg.go.dev/github.com/nexus-research-lab/nexus-agent-sdk-bridge)
 - [变更记录](./CHANGELOG.md)
 

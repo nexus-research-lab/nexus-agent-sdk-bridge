@@ -356,3 +356,58 @@ func TestAllCapabilitiesHandledInSupports(t *testing.T) {
 		return true
 	})
 }
+
+// TestProtocolCapabilitiesDeclaredInProtocolPackage 冻结 client/state.go 中历史私有的 *_v1 协议能力字面量；
+// 新增 wire 协议能力常量必须在 protocol/ 包导出（与 protocol.CapabilityRuntimeConfigV1 一致），禁止继续在 client/ 内私有硬编码。
+func TestProtocolCapabilitiesDeclaredInProtocolPackage(t *testing.T) {
+	legacyPrivateCaps := map[string]bool{
+		"subagent_control_v1":         true,
+		"auto_review_v1":              true,
+		"required_sandbox_v1":         true,
+		"sandbox_file_tools_v1":       true,
+		"sandbox_search_tools_v1":     true,
+		"sandbox_media_files_v1":      true,
+		"sandbox_media_network_v1":    true,
+		"sandbox_mcp_network_v1":      true,
+		"sandbox_mcp_helpers_v1":      true,
+		"sandbox_mcp_stdio_v1":        true,
+		"sandbox_notebook_files_v1":   true,
+		"sandbox_skill_files_v1":      true,
+		"sandbox_context_files_v1":    true,
+		"sandbox_project_files_v1":    true,
+		"sandbox_managed_policy_v1":   true,
+		"sandbox_settings_files_v1":   true,
+		"sandbox_resources_v1":        true,
+		"hook_response_ack_v1":        true,
+		"message_execution_policy_v1": true,
+		"running_input_v1":            true,
+	}
+	seenLegacy := map[string]bool{}
+	capPattern := regexp.MustCompile(`^[a-z][a-z0-9_]*_v[0-9]+$`)
+
+	root := repoRoot(t)
+	walkNonTestGoFiles(t, filepath.Join(root, "client"), func(relPath string, _ *token.FileSet, file *ast.File) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			val := strings.Trim(lit.Value, `"`)
+			if !capPattern.MatchString(val) {
+				return true
+			}
+			if legacyPrivateCaps[val] {
+				seenLegacy[val] = true
+				return true
+			}
+			t.Errorf("client/%s declares wire protocol capability %q privately; export protocol.Capability*V1 in protocol/ instead", relPath, val)
+			return true
+		})
+	})
+
+	for capName := range legacyPrivateCaps {
+		if !seenLegacy[capName] {
+			t.Errorf("stale legacyPrivateCaps entry %q; remove it now that it is declared in protocol/", capName)
+		}
+	}
+}
