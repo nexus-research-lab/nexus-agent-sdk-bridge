@@ -206,7 +206,7 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 		Subtype: "initialize",
 	}
 	if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
-		capabilities := make([]string, 0, 7+len(nxsSandboxCapabilitySpecs))
+		capabilities := make([]string, 0, 8+len(nxsSandboxCapabilitySpecs))
 		capabilities = append(capabilities,
 			hookResponseAckProtocolCapability,
 			subagentControlProtocolCapability,
@@ -215,6 +215,7 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 			runtimeConfigProtocolCapability,
 			autoReviewProtocolCapability,
 			baseSystemPromptProtocolCapability,
+			sessionDirProtocolCapability,
 		)
 		for _, spec := range nxsSandboxCapabilitySpecs {
 			capabilities = append(capabilities, spec.protocolCapability)

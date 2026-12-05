@@ -87,6 +87,7 @@ func TestBuildInitializeRequestAdvertisesNXSProtocolCapabilities(t *testing.T) {
 		runtimeConfigProtocolCapability,
 		autoReviewProtocolCapability,
 		baseSystemPromptProtocolCapability,
+		sessionDirProtocolCapability,
 		requiredSandboxProtocolCapability,
 		sandboxFileToolsProtocolCapability,
 		sandboxSearchToolsProtocolCapability,

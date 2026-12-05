@@ -396,10 +396,13 @@ type SessionOptions struct {
 	ContinueLatest bool
 	ResumeID       string
 	ID             string
-	ResumeAt       string
-	Title          string
-	Persist        *bool
-	Fork           bool
+	// Dir 是宿主指定的会话数据目录（绝对路径，仅 nxs 进程 runtime 支持）。设置后 transcript
+	// 与会话工件固定落在该目录，与 CWD 无关；nxs 未确认 session_dir_v1 时拒绝连接。
+	Dir      string
+	ResumeAt string
+	Title    string
+	Persist  *bool
+	Fork     bool
 }
 
 // RuntimeKind 表示 bridge 要启动的本地 Agent runtime 类型。

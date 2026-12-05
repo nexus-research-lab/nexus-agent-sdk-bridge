@@ -156,6 +156,9 @@ func buildProcessTransportArgs(o Options, serializedMCP map[string]any) []string
 	if o.Session.ResumeAt != "" {
 		args = appendCLIFlagValue(args, "--resume-session-at", o.Session.ResumeAt)
 	}
+	if o.Session.Dir != "" {
+		args = appendCLIFlagValue(args, "--session-dir", o.Session.Dir)
+	}
 	if o.Session.Title != "" {
 		args = appendCLIFlagValue(args, "--name", o.Session.Title)
 	}

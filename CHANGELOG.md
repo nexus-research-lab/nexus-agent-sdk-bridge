@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Add `SessionOptions.Dir` / `Options.WithSessionDir` for nxs. The bridge passes it as `--session-dir`, so nxs stores the session transcript and its files in that directory instead of under the working directory's `projects/<slug>`, and resume keeps working after the working directory changes. The path must be absolute. The Claude runtime and direct connect cannot honour it and are rejected with `UnsupportedCapabilityError{CapabilitySessionDir}`. `Connect` also stops before the first message when nxs does not acknowledge the new `session_dir_v1` capability, because older nxs builds ignore the flag.
 - Add `SystemOptions.Base` / `Options.WithBaseSystemPrompt` and `protocol.ControlRequest.BaseSystemPrompt`. For nxs, the base prompt goes out in `initialize` as `baseSystemPrompt` and replaces only nxs's built-in static base prompt. nxs keeps its memory, environment and other dynamic sections and the append sections. `client.CapabilityBaseSystemPrompt` (`base_system_prompt_v1`) reports whether the runtime applied it. A full `System.Text` takes precedence. The Claude runtime ignores the base prompt.
 
 ## [0.3.1] - 2026-12-02
