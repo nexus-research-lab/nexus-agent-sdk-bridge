@@ -8,14 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -320,50 +320,44 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 		return fmt.Errorf("process: create stdin pipe failed: %w", err)
 	}
 
-	stdoutReader, stdoutWriter, err := os.Pipe()
+	var stdoutReader, stdoutWriter, stderrReader, stderrWriter *os.File
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		closeClosers(stdin, stdoutReader, stdoutWriter, stderrReader, stderrWriter)
+	}()
+
+	stdoutReader, stdoutWriter, err = os.Pipe()
 	if err != nil {
-		_ = stdin.Close()
 		return fmt.Errorf("process: create stdout pipe failed: %w", err)
 	}
 	cmd.Stdout = stdoutWriter
 
-	stderrReader, stderrWriter, err := os.Pipe()
+	stderrReader, stderrWriter, err = os.Pipe()
 	if err != nil {
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
 		return fmt.Errorf("process: create stderr pipe failed: %w", err)
 	}
 	cmd.Stderr = stderrWriter
 
 	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
-		_ = stderrReader.Close()
-		_ = stderrWriter.Close()
 		return fmt.Errorf("process: start command failed: %w", err)
 	}
 	processSession, sessionErr := startedProcessSession(cmd)
 	if sessionErr != nil {
 		// 未能建立独立的进程清理边界时，不能继续把 runtime 当作已受理；
 		// 先关闭父侧管道并终止主进程，再把边界错误交给调用方核对。
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
-		_ = stderrReader.Close()
-		_ = stderrWriter.Close()
+		closeClosers(stdin, stdoutReader, stdoutWriter, stderrReader, stderrWriter)
+		committed = true
 		return errors.Join(
 			fmt.Errorf("process: establish descendant cleanup boundary failed: %w", sessionErr),
 			m.abortStartedProcess(cmd, processSession),
 		)
 	}
 	if err := ctx.Err(); err != nil {
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
-		_ = stderrReader.Close()
-		_ = stderrWriter.Close()
+		closeClosers(stdin, stdoutReader, stdoutWriter, stderrReader, stderrWriter)
+		committed = true
 		return errors.Join(err, m.abortStartedProcess(cmd, processSession))
 	}
 	attributes := map[string]any{
@@ -378,44 +372,38 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 	m.emitDiagnostic("process_start", attributes)
 
 	if err := stdoutWriter.Close(); err != nil {
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stderrReader.Close()
-		_ = stderrWriter.Close()
+		closeClosers(stdin, stdoutReader, stderrReader, stderrWriter)
+		committed = true
 		return errors.Join(
 			fmt.Errorf("process: close parent stdout writer failed: %w", err),
 			m.abortStartedProcess(cmd, processSession),
 		)
 	}
+	stdoutWriter = nil
 	if err := stderrWriter.Close(); err != nil {
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stderrReader.Close()
+		closeClosers(stdin, stdoutReader, stderrReader)
+		committed = true
 		return errors.Join(
 			fmt.Errorf("process: close parent stderr writer failed: %w", err),
 			m.abortStartedProcess(cmd, processSession),
 		)
 	}
-
-	maxBuffer := m.config.MaxBufferSize
-	if maxBuffer <= 0 {
-		maxBuffer = defaultMaxBufferSize
-	}
+	stderrWriter = nil
 
 	m.stateMu.Lock()
 	if m.closing {
 		m.stateMu.Unlock()
-		_ = stdin.Close()
-		_ = stdoutReader.Close()
-		_ = stderrReader.Close()
+		closeClosers(stdin, stdoutReader, stderrReader)
+		committed = true
 		return errors.Join(errors.New("process: manager closed during start"), m.abortStartedProcess(cmd, processSession))
 	}
 	m.cmd = cmd
 	m.stdin = stdin
 	m.stdout = stdoutReader
 	m.reader = bufio.NewReaderSize(stdoutReader, defaultReadBufferSize)
-	m.maxBufferSize = maxBuffer
+	m.maxBufferSize = effectiveMaxBufferSize(m.config.MaxBufferSize)
 	m.stderr = stderrReader
+	committed = true
 	m.stateMu.Unlock()
 
 	m.stderrWG.Add(1)
@@ -428,21 +416,31 @@ func (m *ProcessManager) Start(ctx context.Context) (startErr error) {
 		if _, exited := status.(*exec.ExitError); status != nil && !exited {
 			cleanup, status = errors.Join(status, cleanup), nil
 		}
-		result := processWaitResult{status: status, cleanup: cleanup}
-		m.setWaitResult(result)
-		m.waitForStderrReader()
-		stderrTail := strings.TrimSpace(m.stderrTail.String())
-		attributes := map[string]any{"pid": cmd.Process.Pid}
-		if normalizedErr := result.diagnostic(stderrTail, nil); normalizedErr != nil {
-			attributes["error"] = normalizedErr.Error()
-		}
-		if stderrTail != "" {
-			attributes["stderr_tail"] = stderrTail
-		}
-		m.emitDiagnostic("process_exit", attributes)
+		m.finishProcessExit(processWaitResult{status: status, cleanup: cleanup}, map[string]any{"pid": cmd.Process.Pid})
 	}()
 
 	return nil
+}
+
+func closeClosers(closers ...io.Closer) {
+	for _, closer := range closers {
+		if closer != nil {
+			_ = closer.Close()
+		}
+	}
+}
+
+func (m *ProcessManager) finishProcessExit(result processWaitResult, attrs map[string]any) {
+	m.setWaitResult(result)
+	m.waitForStderrReader()
+	stderrTail := strings.TrimSpace(m.stderrTail.String())
+	if err := result.diagnostic(stderrTail, nil); err != nil {
+		attrs["error"] = err.Error()
+	}
+	if stderrTail != "" {
+		attrs["stderr_tail"] = stderrTail
+	}
+	m.emitDiagnostic("process_exit", attrs)
 }
 
 // cleanupProcessSession 将平台或宿主清理失败传到 Wait/Close，不能只写诊断。
@@ -508,11 +506,8 @@ func (m *ProcessManager) ReadJSON() (map[string]any, error) {
 			continue
 		}
 
-		decoder := json.NewDecoder(bytes.NewReader(line))
-		decoder.UseNumber()
-
-		var payload map[string]any
-		if err := decoder.Decode(&payload); err != nil {
+		payload, err := decodeJSONLine(line)
+		if err != nil {
 			return nil, m.newStdoutDecodeError(err, line)
 		}
 		return payload, nil
@@ -673,61 +668,7 @@ func applyCommandUser(cmd *exec.Cmd, userName string) error {
 		return fmt.Errorf("process: parse user %q gid failed: %w", userName, err)
 	}
 
-	return setCommandCredential(cmd, uid, gid)
-}
-
-func commandCredentialSupported() bool {
-	credentialField, ok := commandCredentialField(&syscall.SysProcAttr{})
-	return ok && credentialField.Kind() == reflect.Pointer && credentialField.Type().Elem().Kind() == reflect.Struct
-}
-
-func setCommandCredential(cmd *exec.Cmd, uid uint64, gid uint64) error {
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	credentialField, ok := commandCredentialField(cmd.SysProcAttr)
-	if !ok {
-		return fmt.Errorf("process: setting subprocess user is not supported on this platform")
-	}
-
-	credential := reflect.New(credentialField.Type().Elem())
-	if !setUnsignedStructField(credential.Elem(), "Uid", uid) {
-		return fmt.Errorf("process: setting subprocess uid is not supported on this platform")
-	}
-	if !setUnsignedStructField(credential.Elem(), "Gid", gid) {
-		return fmt.Errorf("process: setting subprocess gid is not supported on this platform")
-	}
-	credentialField.Set(credential)
-	return nil
-}
-
-func commandCredentialField(attributes *syscall.SysProcAttr) (reflect.Value, bool) {
-	if attributes == nil {
-		return reflect.Value{}, false
-	}
-	value := reflect.ValueOf(attributes).Elem()
-	field := value.FieldByName("Credential")
-	if !field.IsValid() || !field.CanSet() {
-		return reflect.Value{}, false
-	}
-	return field, true
-}
-
-func setUnsignedStructField(value reflect.Value, name string, number uint64) bool {
-	field := value.FieldByName(name)
-	if !field.IsValid() || !field.CanSet() {
-		return false
-	}
-	switch field.Kind() {
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		if field.OverflowUint(number) {
-			return false
-		}
-		field.SetUint(number)
-		return true
-	default:
-		return false
-	}
+	return setCommandCredential(cmd, uint32(uid), uint32(gid))
 }
 
 func resolveProcessCommand(commandPath string) (processCommand, error) {
@@ -795,15 +736,7 @@ func resolveProcessCommandWith(
 }
 
 func defaultProcessCommandResolver() processCommandResolver {
-	return processCommandResolver{
-		goos:     runtime.GOOS,
-		getenv:   os.Getenv,
-		lookPath: exec.LookPath,
-		fileExists: func(path string) bool {
-			info, err := os.Stat(path)
-			return err == nil && !info.IsDir()
-		},
-	}
+	return normalizeProcessCommandResolver(processCommandResolver{})
 }
 
 func resolveCommandPathWith(commandPath string, resolver processCommandResolver) (string, error) {
@@ -932,10 +865,8 @@ func (m *ProcessManager) checkCommandVersion(parent context.Context, command pro
 	ctx, cancel := context.WithTimeout(parent, versionCheckTimeout)
 	defer cancel()
 
-	probe := exec.Command(command.executable, command.arguments([]string{"-v"})...)
-	probe.Dir = m.config.CWD
-	probe.Env = buildClaudeRestrictedProbeEnvironment(m.config.Env, m.config.CWD, m.config.ControlWireDialect)
-	if err := applyCommandUser(probe, m.config.User); err != nil {
+	probe, err := newScrubbedProbeCommand(command, m.config, []string{"-v"})
+	if err != nil {
 		return nil
 	}
 	var output limitedProbeBuffer
@@ -1130,18 +1061,25 @@ func (m *ProcessManager) closeOutputPipes() {
 	}
 }
 
-func (m *ProcessManager) closeFileWithTimeout(name string, file io.Closer, timeout time.Duration) {
-	if file == nil {
-		return
-	}
+func waitWithTimeout(fn func(), timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		_ = file.Close()
+		fn()
 		close(done)
 	}()
 	select {
 	case <-done:
+		return true
 	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (m *ProcessManager) closeFileWithTimeout(name string, file io.Closer, timeout time.Duration) {
+	if file == nil {
+		return
+	}
+	if !waitWithTimeout(func() { _ = file.Close() }, timeout) {
 		m.emitDiagnostic("pipe_close_timeout", map[string]any{
 			"name":       name,
 			"timeout_ms": timeout.Milliseconds(),
@@ -1150,14 +1088,7 @@ func (m *ProcessManager) closeFileWithTimeout(name string, file io.Closer, timeo
 }
 
 func (m *ProcessManager) waitForStderrReader() {
-	done := make(chan struct{})
-	go func() {
-		m.stderrWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(defaultStderrDrainTimeout):
+	if !waitWithTimeout(m.stderrWG.Wait, defaultStderrDrainTimeout) {
 		m.emitDiagnostic("stderr_drain_timeout", map[string]any{
 			"timeout_ms": defaultStderrDrainTimeout.Milliseconds(),
 		})
@@ -1387,12 +1318,7 @@ func buildEnvironmentForPlatformWithPolicy(
 	}
 
 	results := make([]string, 0, len(environment))
-	keys := make([]string, 0, len(environment))
-	for key := range environment {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(environment)) {
 		entry := environment[key]
 		results = append(results, fmt.Sprintf("%s=%s", entry.key, entry.value))
 	}
@@ -1555,13 +1481,8 @@ func selectProcessEnvironmentOverrides(overrides map[string]string, platform str
 			selected[normalizedKey] = processEnvironmentEntry{key: key, value: value}
 		}
 	}
-	keys := make([]string, 0, len(selected))
-	for key := range selected {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	result := make([]processEnvironmentEntry, 0, len(keys))
-	for _, key := range keys {
+	result := make([]processEnvironmentEntry, 0, len(selected))
+	for _, key := range slices.Sorted(maps.Keys(selected)) {
 		result = append(result, selected[key])
 	}
 	return result

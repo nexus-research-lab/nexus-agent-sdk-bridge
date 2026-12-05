@@ -239,7 +239,7 @@ func TestReconfigureAppliesRuntimeControls(t *testing.T) {
 		core.options.Runtime.MaxThinkingTokens != 512 {
 		t.Fatalf("options were not updated after reconfigure: %+v", core.options)
 	}
-	if _, ok := core.sdkMCPServer("sdk-test"); !ok {
+	if _, ok := core.sdkMCPServers.get("sdk-test"); !ok {
 		t.Fatal("sdk mcp server registry was not updated after reconfigure")
 	}
 }

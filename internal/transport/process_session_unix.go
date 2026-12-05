@@ -34,6 +34,16 @@ func configureProcessSession(command *exec.Cmd) {
 	command.SysProcAttr.Setsid = true
 }
 
+func commandCredentialSupported() bool { return true }
+
+func setCommandCredential(cmd *exec.Cmd, uid, gid uint32) error {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid}
+	return nil
+}
+
 func startedProcessSession(command *exec.Cmd) (processSession, error) {
 	if command == nil || command.Process == nil {
 		return processSession{}, nil

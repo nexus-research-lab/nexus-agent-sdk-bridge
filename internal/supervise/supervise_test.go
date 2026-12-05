@@ -17,6 +17,10 @@ import (
 
 const testBoot = "12345678-1234-1234-1234-123456789abc"
 
+func capture(k kernel, pid int) (*Scope, error) {
+	return captureIdentity(k, pid, nil)
+}
+
 type fixtureKernel struct {
 	boot         string
 	root         process

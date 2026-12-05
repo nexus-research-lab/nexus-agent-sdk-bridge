@@ -426,19 +426,15 @@ func TestConnectWaitsForPreviousCloseGenerationWithoutBlockingReadLoop(t *testin
 	transportQueue <- firstTransport
 	transportQueue <- secondTransport
 	factoryCalls := make(chan Transport, 2)
-	core := &sessionCore{runner: newRunner(
-		Options{
-			Transport: firstTransport,
-			Runtime:   RuntimeOptions{InitializeTimeout: time.Second},
-		},
-		nil,
-		func(Options) Transport {
-			transport := <-transportQueue
-			factoryCalls <- transport
-			return transport
-		},
-		false,
-	)}
+	core := newSessionCore(Options{
+		Transport: firstTransport,
+		Runtime:   RuntimeOptions{InitializeTimeout: time.Second},
+	})
+	core.transportFactory = func(Options) Transport {
+		transport := <-transportQueue
+		factoryCalls <- transport
+		return transport
+	}
 
 	firstConnectDone := make(chan error, 1)
 	go func() { firstConnectDone <- core.Connect(context.Background()) }()
@@ -826,7 +822,7 @@ func TestDisconnectSeparatesExecutionFailureFromCleanup(t *testing.T) {
 			if err := receiveDone(t, connected); err != nil {
 				t.Fatal(err)
 			}
-			core.setReadError(io.ErrUnexpectedEOF)
+			core.lifecycle.setReadError(io.ErrUnexpectedEOF)
 			for range 2 {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				err := core.Disconnect(ctx)
@@ -1222,15 +1218,14 @@ func TestReconnectDoesNotDoubleWrapStderrOrRace(t *testing.T) {
 		})
 	opts.Runtime.InitializeTimeout = time.Second
 
-	core := &sessionCore{
-		runner: newRunner(opts, nil, func(o Options) Transport {
-			tr := newScriptedTransport()
-			stateMu.Lock()
-			transports = append(transports, tr)
-			lastStderr = o.Callbacks.Stderr
-			stateMu.Unlock()
-			return tr
-		}, false),
+	core := newSessionCore(opts)
+	core.transportFactory = func(o Options) Transport {
+		tr := newScriptedTransport()
+		stateMu.Lock()
+		transports = append(transports, tr)
+		lastStderr = o.Callbacks.Stderr
+		stateMu.Unlock()
+		return tr
 	}
 
 	connectOnce := func(idx int) {

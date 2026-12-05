@@ -168,24 +168,26 @@ func writeRuntimeArgFile(
 		return "", err
 	}
 	tempPath := temp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = temp.Close()
+			_ = os.Remove(tempPath)
+		}
+	}()
 	if err := os.Chmod(tempPath, fileMode); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempPath)
 		return "", err
 	}
 	if _, err := temp.Write(payload); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempPath)
 		return "", err
 	}
 	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempPath)
 		return "", err
 	}
 	if err := os.Rename(tempPath, path); err != nil {
-		_ = os.Remove(tempPath)
 		return "", err
 	}
+	renamed = true
 	if err := os.Chmod(path, fileMode); err != nil {
 		return "", err
 	}
@@ -268,85 +270,55 @@ func claudeDefaultCommandName(goos string) string {
 }
 
 func knownClaudeCommandPaths(goos string, getenv func(string) string) []string {
-	switch goos {
-	case "windows":
+	if goos == "windows" {
 		return knownWindowsClaudeCommandPaths(getenv)
-	case "darwin":
-		return knownDarwinClaudeCommandPaths(getenv)
-	default:
-		candidates := []string{
-			"/usr/local/bin/claude",
-			"/usr/bin/claude",
-			"/home/linuxbrew/.linuxbrew/bin/claude",
-		}
-		if homebrewPrefix := strings.TrimSpace(getenv("HOMEBREW_PREFIX")); homebrewPrefix != "" {
-			candidates = append([]string{filepath.Join(homebrewPrefix, "bin", "claude")}, candidates...)
-		}
-		return knownUnixClaudeCommandPaths(getenv, candidates)
 	}
+	var candidates []string
+	if homebrewPrefix := strings.TrimSpace(getenv("HOMEBREW_PREFIX")); homebrewPrefix != "" {
+		candidates = append(candidates, filepath.Join(homebrewPrefix, "bin", "claude"))
+	}
+	if goos == "darwin" {
+		candidates = append(candidates, "/opt/homebrew/bin/claude", "/usr/local/bin/claude")
+	} else {
+		candidates = append(candidates, "/usr/local/bin/claude", "/usr/bin/claude", "/home/linuxbrew/.linuxbrew/bin/claude")
+	}
+	if home := strings.TrimSpace(getenv("HOME")); home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "claude"),
+			filepath.Join(home, ".claude", "local", "claude"),
+			filepath.Join(home, ".npm-global", "bin", "claude"),
+			filepath.Join(home, ".volta", "bin", "claude"),
+			filepath.Join(home, ".asdf", "shims", "claude"),
+			filepath.Join(home, "node_modules", ".bin", "claude"),
+			filepath.Join(home, ".yarn", "bin", "claude"),
+		)
+		if goos == "darwin" {
+			candidates = append(candidates, filepath.Join(home, "Library", "pnpm", "claude"))
+		}
+		candidates = append(candidates,
+			filepath.Join(home, ".bun", "bin", "claude"),
+			filepath.Join(home, ".pnpm", "claude"),
+		)
+	}
+	return compactClaudeCommandCandidates(candidates)
 }
 
 func knownWindowsClaudeCommandPaths(getenv func(string) string) []string {
 	candidates := []string{}
+	appendNames := func(dir string) {
+		for _, name := range claudeCommandNames("windows") {
+			candidates = append(candidates, filepath.Join(dir, name))
+		}
+	}
 	if appData := strings.TrimSpace(getenv("APPDATA")); appData != "" {
-		candidates = appendWindowsClaudeNames(candidates, filepath.Join(appData, "npm"))
+		appendNames(filepath.Join(appData, "npm"))
 	}
 	if userProfile := strings.TrimSpace(getenv("USERPROFILE")); userProfile != "" {
-		candidates = appendWindowsClaudeNames(candidates, filepath.Join(userProfile, ".local", "bin"))
-		candidates = appendWindowsClaudeNames(candidates, filepath.Join(userProfile, ".claude", "local"))
-		candidates = appendWindowsClaudeNames(candidates, filepath.Join(userProfile, "node_modules", ".bin"))
+		appendNames(filepath.Join(userProfile, ".local", "bin"))
+		appendNames(filepath.Join(userProfile, ".claude", "local"))
+		appendNames(filepath.Join(userProfile, "node_modules", ".bin"))
 	}
 	return candidates
-}
-
-func knownDarwinClaudeCommandPaths(getenv func(string) string) []string {
-	candidates := []string{
-		"/opt/homebrew/bin/claude",
-		"/usr/local/bin/claude",
-	}
-	if homebrewPrefix := strings.TrimSpace(getenv("HOMEBREW_PREFIX")); homebrewPrefix != "" {
-		candidates = append([]string{filepath.Join(homebrewPrefix, "bin", "claude")}, candidates...)
-	}
-	candidates = append(candidates, knownUserClaudeCommandPaths(getenv)...)
-	if home := strings.TrimSpace(getenv("HOME")); home != "" {
-		candidates = append(candidates, filepath.Join(home, "Library", "pnpm", "claude"))
-	}
-	candidates = append(candidates, knownPackageManagerClaudeCommandPaths(getenv)...)
-	return compactClaudeCommandCandidates(candidates)
-}
-
-func knownUnixClaudeCommandPaths(getenv func(string) string, systemCandidates []string) []string {
-	candidates := append([]string(nil), systemCandidates...)
-	candidates = append(candidates, knownUserClaudeCommandPaths(getenv)...)
-	candidates = append(candidates, knownPackageManagerClaudeCommandPaths(getenv)...)
-	return compactClaudeCommandCandidates(candidates)
-}
-
-func knownUserClaudeCommandPaths(getenv func(string) string) []string {
-	home := strings.TrimSpace(getenv("HOME"))
-	if home == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(home, ".local", "bin", "claude"),
-		filepath.Join(home, ".claude", "local", "claude"),
-		filepath.Join(home, ".npm-global", "bin", "claude"),
-		filepath.Join(home, ".volta", "bin", "claude"),
-		filepath.Join(home, ".asdf", "shims", "claude"),
-		filepath.Join(home, "node_modules", ".bin", "claude"),
-		filepath.Join(home, ".yarn", "bin", "claude"),
-	}
-}
-
-func knownPackageManagerClaudeCommandPaths(getenv func(string) string) []string {
-	home := strings.TrimSpace(getenv("HOME"))
-	if home == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(home, ".bun", "bin", "claude"),
-		filepath.Join(home, ".pnpm", "claude"),
-	}
 }
 
 func knownClaudeCommandPathGlobs(
@@ -375,13 +347,6 @@ func knownClaudeCommandPathGlobs(
 		candidates = append(candidates, matches...)
 	}
 	return compactClaudeCommandCandidates(candidates)
-}
-
-func appendWindowsClaudeNames(candidates []string, dir string) []string {
-	for _, name := range []string{"claude.exe", "claude.ps1", "claude.cmd", "claude"} {
-		candidates = append(candidates, filepath.Join(dir, name))
-	}
-	return candidates
 }
 
 func compactClaudeCommandCandidates(candidates []string) []string {

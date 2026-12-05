@@ -52,11 +52,11 @@ func TestClaudeTransportReceivesSelectedSkillAndAdditionalRoot(t *testing.T) {
 		WithSkills("ima-skill").
 		WithDisabledSkills("workspace-review").
 		WithAdditionalDirectories(root)
-	resolved, err := options.buildResolvedOptions(false)
+	resolved, serializedMCP, err := options.resolveForLaunch(false)
 	if err != nil {
-		t.Fatalf("buildResolvedOptions() error = %v", err)
+		t.Fatalf("resolveForLaunch() error = %v", err)
 	}
-	args := buildProcessTransportArgs(resolved)
+	args := buildProcessTransportArgs(resolved, serializedMCP)
 	if !containsArgPair(args, "--allowedTools", "Skill(ima-skill)") {
 		t.Fatalf("Claude args = %#v, want selected Skill allow rule", args)
 	}
@@ -75,11 +75,11 @@ func TestNXSTransportDoesNotReceiveClaudePrintMode(t *testing.T) {
 	options := NewOptions().
 		WithRuntime(RuntimeNXS).
 		WithCLIPath("nxs")
-	resolved, err := options.buildResolvedOptions(false)
+	resolved, serializedMCP, err := options.resolveForLaunch(false)
 	if err != nil {
-		t.Fatalf("buildResolvedOptions() error = %v", err)
+		t.Fatalf("resolveForLaunch() error = %v", err)
 	}
-	args := buildProcessTransportArgs(resolved)
+	args := buildProcessTransportArgs(resolved, serializedMCP)
 	if containsArg(args, "--print") {
 		t.Fatalf("nxs args = %#v, want no Claude-only print mode", args)
 	}
@@ -91,11 +91,11 @@ func TestClaudeTransportKeepsDynamicSkillsAndDeniesUnboundGlobals(t *testing.T) 
 		WithCLIPath("claude").
 		WithAllSkills().
 		WithDisabledSkills("unused-global", "workspace-off")
-	resolved, err := options.buildResolvedOptions(false)
+	resolved, serializedMCP, err := options.resolveForLaunch(false)
 	if err != nil {
-		t.Fatalf("buildResolvedOptions() error = %v", err)
+		t.Fatalf("resolveForLaunch() error = %v", err)
 	}
-	args := buildProcessTransportArgs(resolved)
+	args := buildProcessTransportArgs(resolved, serializedMCP)
 	if !containsArgPair(args, "--allowedTools", "Skill") {
 		t.Fatalf("Claude args = %#v, want dynamic Skill allow rule", args)
 	}
@@ -159,14 +159,11 @@ func TestMaterializeProcessArgFilesForWindowsKeepsNXSSystemPromptParts(t *testin
 	if options.System.AppendStatic != "stable Room rules" || options.System.AppendDynamic != "dynamic turn context" {
 		t.Fatalf("nxs prompt parts = %#v, want parts preserved", options.System)
 	}
-	resolved, err := options.buildResolvedOptions(false)
+	resolved, serializedMCP, err := options.resolveForLaunch(false)
 	if err != nil {
-		t.Fatalf("buildResolvedOptions() error = %v", err)
+		t.Fatalf("resolveForLaunch() error = %v", err)
 	}
-	if resolved.AppendSystemPrompt != "" {
-		t.Fatalf("resolved append prompt = %q, want no inline duplicate", resolved.AppendSystemPrompt)
-	}
-	args := buildProcessTransportArgs(resolved)
+	args := buildProcessTransportArgs(resolved, serializedMCP)
 	if got := argValue(t, args, "--append-system-prompt-file"); got == "" {
 		t.Fatalf("args = %#v, want append-system-prompt-file", args)
 	}
@@ -224,11 +221,11 @@ func TestMaterializeProcessArgFilesUsesMCPConfigFileOnEveryOS(t *testing.T) {
 				t.Fatalf("SDK MCP server registry should be preserved: %+v", options.MCP.SDKServers)
 			}
 
-			resolved, err := options.buildResolvedOptions(false)
+			resolved, serializedMCP, err := options.resolveForLaunch(false)
 			if err != nil {
-				t.Fatalf("buildResolvedOptions() error = %v", err)
+				t.Fatalf("resolveForLaunch() error = %v", err)
 			}
-			args := buildProcessTransportArgs(resolved)
+			args := buildProcessTransportArgs(resolved, serializedMCP)
 			if got := argValue(t, args, "--mcp-config"); got != options.MCP.Config {
 				t.Fatalf("--mcp-config = %q, want file path %q", got, options.MCP.Config)
 			}

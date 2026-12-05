@@ -19,23 +19,23 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 	if err := c.validateSandboxRequirements(); err != nil {
 		return err
 	}
-	lifecycle := c.lifecycle
+	lifecycle := &c.lifecycle
 	var activeStreams *sessionStreams
 	var activeTransport Transport
 	var normalizedOptions Options
 	for {
-		lifecycle.lockConnection()
-		if lifecycle.connectedLocked() {
-			lifecycle.unlockConnection()
+		lifecycle.connectedMu.Lock()
+		if lifecycle.connected {
+			lifecycle.connectedMu.Unlock()
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			lifecycle.unlockConnection()
+			lifecycle.connectedMu.Unlock()
 			return err
 		}
 		streams := c.streams
 		if closeState := streams.closeState; closeState != nil && !transport.ChannelClosed(closeState.done) {
-			lifecycle.unlockConnection()
+			lifecycle.connectedMu.Unlock()
 			if err := waitForSessionClose(ctx, closeState); err != nil {
 				return err
 			}
@@ -50,7 +50,7 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 		var err error
 		normalizedOptions, err = c.optionsSnapshot().normalized()
 		if err != nil {
-			lifecycle.unlockConnection()
+			lifecycle.connectedMu.Unlock()
 			return err
 		}
 		c.setOptions(normalizedOptions)
@@ -59,16 +59,16 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 		if c.transport == nil {
 			c.transport, err = c.buildTransport(normalizedOptions, streams)
 			if err != nil {
-				lifecycle.setConnectedLocked(false)
-				lifecycle.unlockConnection()
+				lifecycle.connected = false
+				lifecycle.connectedMu.Unlock()
 				return err
 			}
 		}
 		activeStreams = streams
 		activeTransport = c.transport
 		streams.readClaimed = true
-		lifecycle.setConnectedLocked(true)
-		lifecycle.unlockConnection()
+		lifecycle.connected = true
+		lifecycle.connectedMu.Unlock()
 		break
 	}
 
@@ -159,7 +159,7 @@ func (c *sessionCore) waitForInitialSessionReady(ctx context.Context, streams *s
 	case <-streams.initialSessionReady:
 		return nil
 	case <-streams.readDone:
-		if err := c.getReadError(); err != nil {
+		if err := c.lifecycle.readError(); err != nil {
 			return err
 		}
 		return errors.New("client: runtime exited before initial session was ready")
@@ -200,7 +200,7 @@ func (c *sessionCore) Wait() error {
 	streams := c.currentStreams()
 	activeTransport := c.currentTransport()
 	<-streams.readDone
-	if c.lifecycle.inputStreamActiveValue() && !transport.ChannelClosed(streams.inputClosed) {
+	if c.lifecycle.inputStreamActive.Load() && !transport.ChannelClosed(streams.inputClosed) {
 		c.finishInputStreamFor(streams, activeTransport)
 	}
 
@@ -208,27 +208,28 @@ func (c *sessionCore) Wait() error {
 	if activeTransport != nil {
 		result = activeTransport.Wait()
 	}
-	if c.getReadError() == nil {
+	readErr := c.lifecycle.readError()
+	if readErr == nil {
 		result = withLastErrorResult(result, c.lifecycle.lastErrorResultValue())
 	}
-	return abortError(classifyProcessExitError(joinErrors(c.getReadError(), result)))
+	return abortError(classifyProcessExitError(joinErrors(readErr, result)))
 }
 
 // Disconnect 断开连接。
 func (c *sessionCore) Disconnect(ctx context.Context) error {
-	lifecycle := c.lifecycle
-	lifecycle.lockConnection()
+	lifecycle := &c.lifecycle
+	lifecycle.connectedMu.Lock()
 	streams := c.streams
 	closeState := streams.closeState
 	var activeTransport Transport
 	var readDone <-chan struct{}
 	startClose := false
 	if closeState == nil {
-		if !lifecycle.connectedLocked() && c.transport == nil {
-			lifecycle.unlockConnection()
+		if !lifecycle.connected && c.transport == nil {
+			lifecycle.connectedMu.Unlock()
 			return nil
 		}
-		lifecycle.setConnectedLocked(false)
+		lifecycle.connected = false
 		close(streams.readStop)
 		if !streams.readClaimed {
 			// 配置在 Start 前拒绝时没有读取循环；关闭仍要核对已提供 transport 的退出。
@@ -241,7 +242,7 @@ func (c *sessionCore) Disconnect(ctx context.Context) error {
 		readDone = streams.readDone
 		startClose = true
 	}
-	lifecycle.unlockConnection()
+	lifecycle.connectedMu.Unlock()
 
 	if startClose {
 		c.inflightRequests.cancelAll()
@@ -318,10 +319,10 @@ func (c *sessionCore) markDisconnected() {
 
 func (c *sessionCore) markTransportFailed(err error) {
 	if err != nil {
-		c.setReadError(err)
+		c.lifecycle.setReadError(err)
 	}
 	c.markDisconnected()
-	c.failPendingRequests(joinErrors(c.getReadError(), ErrNotConnected))
+	c.pendingRequests.rejectAll(joinErrors(c.lifecycle.readError(), ErrNotConnected))
 }
 
 func (c *sessionCore) currentSessionID() string {
@@ -342,7 +343,7 @@ func (c *sessionCore) buildTransport(options Options, streams *sessionStreams) (
 		}
 		// 仅在真正启动本地子进程前物化参数文件，保持 c.options 完整用于 Reconfigure/Fingerprint。
 		processOptions := transportOptions
-		processOptions.ExtraArgs = cloneStringMap(processOptions.ExtraArgs)
+		processOptions.ExtraArgs = cloneMapOrNil(processOptions.ExtraArgs)
 		if processOptions.ExtraArgs == nil {
 			processOptions.ExtraArgs = map[string]string{}
 		}
@@ -358,13 +359,6 @@ func (c *sessionCore) buildTransport(options Options, streams *sessionStreams) (
 	return activeTransport, nil
 }
 
-func cloneMap(input map[string]any) map[string]any {
-	if input == nil {
-		return map[string]any{}
-	}
-	return jsonvalue.CloneMap(input)
-}
-
 func (c *sessionCore) ConnectWithPrompt(ctx context.Context, prompt string) error {
 	if err := c.Connect(ctx); err != nil {
 		return err
@@ -377,18 +371,8 @@ func (c *sessionCore) ConnectWithMessages(ctx context.Context, messages <-chan p
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}
-	c.lifecycle.setInputStreamActive(true)
+	c.lifecycle.inputStreamActive.Store(true)
 	c.startMessageStream(messages)
-	return nil
-}
-
-// ConnectWithRawMessages 建立连接并在后台流式发送原始 SDK 消息。
-func (c *sessionCore) ConnectWithRawMessages(ctx context.Context, messages <-chan map[string]any) error {
-	if err := c.Connect(ctx); err != nil {
-		return err
-	}
-	c.lifecycle.setInputStreamActive(true)
-	c.startRawMessageStream(messages)
 	return nil
 }
 
@@ -459,7 +443,7 @@ func (c *sessionCore) sendRunningInput(inputID string, message protocol.Outbound
 }
 
 func (c *sessionCore) withSessionID(message map[string]any, sessionID string) map[string]any {
-	payload := cloneMap(message)
+	payload := jsonvalue.CloneMapOrEmpty(message)
 	if payload["session_id"] == nil {
 		payload["session_id"] = cmp.Or(sessionID, c.currentSessionID())
 	}
@@ -501,31 +485,7 @@ func (c *sessionCore) startMessageStream(messages <-chan protocol.OutboundMessag
 					return
 				}
 				if err := c.SendMessage(context.Background(), message, ""); err != nil {
-					c.setReadError(err)
-					_ = c.Disconnect(context.Background())
-					return
-				}
-			}
-		}
-	}()
-}
-
-func (c *sessionCore) startRawMessageStream(messages <-chan map[string]any) {
-	streams := c.currentStreams()
-	activeTransport := c.currentTransport()
-	go func() {
-		for {
-			select {
-			case <-streams.readDone:
-				c.finishInputStreamFor(streams, activeTransport)
-				return
-			case message, ok := <-messages:
-				if !ok {
-					c.finishInputStreamFor(streams, activeTransport)
-					return
-				}
-				if err := c.SendRawMessage(context.Background(), message, ""); err != nil {
-					c.setReadError(err)
+					c.lifecycle.setReadError(err)
 					_ = c.Disconnect(context.Background())
 					return
 				}
@@ -547,7 +507,7 @@ func (c *sessionCore) finishInputStreamFor(streams *sessionStreams, activeTransp
 		_ = activeTransport.EndInput()
 	}
 	streams.closeInputOnce(func() {
-		c.lifecycle.setInputStreamActive(false)
+		c.lifecycle.inputStreamActive.Store(false)
 		close(streams.inputClosed)
 	})
 }
@@ -613,11 +573,6 @@ func (c *sessionCore) clearNextTurnContext(ctx context.Context) error {
 	return nil
 }
 
-// ReceiveMessages 返回消息流。
-func (c *sessionCore) ReceiveMessages(ctx context.Context) <-chan protocol.ReceivedMessage {
-	return c.currentStreams().messages
-}
-
 // Messages 返回消息流。
 func (c *sessionCore) Messages() <-chan protocol.ReceivedMessage {
 	return c.currentStreams().messages
@@ -651,15 +606,6 @@ func (c *sessionCore) ReceiveResponse(ctx context.Context) <-chan protocol.Recei
 	return response
 }
 
-// CloseInput 主动关闭输入流。
-func (c *sessionCore) CloseInput() error {
-	activeTransport := c.currentTransport()
-	if activeTransport == nil {
-		return ErrNotConnected
-	}
-	return activeTransport.EndInput()
-}
-
 func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transport) {
 	defer c.finishReadLoop(streams)
 
@@ -670,9 +616,9 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 		payload, err := activeTransport.ReadJSON()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				c.setReadError(fmt.Errorf("client: read message failed: %w", err))
+				c.lifecycle.setReadError(fmt.Errorf("client: read message failed: %w", err))
 			}
-			c.failPendingRequests(joinErrors(c.getReadError(), ErrNotConnected))
+			c.pendingRequests.rejectAll(joinErrors(c.lifecycle.readError(), ErrNotConnected))
 			return
 		}
 
@@ -688,8 +634,8 @@ func (c *sessionCore) readLoop(streams *sessionStreams, activeTransport Transpor
 		default:
 			message, decodeErr := protocol.DecodeMessage(payload)
 			if decodeErr != nil {
-				c.setReadError(decodeErr)
-				c.failPendingRequests(decodeErr)
+				c.lifecycle.setReadError(decodeErr)
+				c.pendingRequests.rejectAll(decodeErr)
 				return
 			}
 			message = c.attachPermissionErrorCodes(message)
@@ -721,27 +667,24 @@ func (c *sessionCore) finishReadLoop(streams *sessionStreams) {
 	// 先取消在途回调并唤醒所有等待中的 control 请求，再关闭通道释放本代次。
 	streams.stopRunEndTimer()
 	c.inflightRequests.cancelAll()
-	c.failPendingRequests(joinErrors(c.getReadError(), ErrNotConnected))
+	c.pendingRequests.rejectAll(joinErrors(c.lifecycle.readError(), ErrNotConnected))
 	// connected=false 与 readDone 关闭必须作为一个原子状态对外可见，否则新一代
 	// Connect 可能在旧 readLoop 完全退出前复用 transport。
-	lifecycle := c.lifecycle
-	lifecycle.lockConnection()
+	lifecycle := &c.lifecycle
+	lifecycle.connectedMu.Lock()
 	if c.streams == streams {
-		lifecycle.setConnectedLocked(false)
+		lifecycle.connected = false
 	}
 	c.hookAppliedAcks.reset()
 	c.permissionErrors.reset()
 	streams.closeMessages()
 	close(streams.readDone)
-	lifecycle.unlockConnection()
+	lifecycle.connectedMu.Unlock()
 }
 
 func (c *sessionCore) emitStreamDiagnostic(streamStop StreamStopDiagnostics) {
 	handler := c.optionsSnapshot().Callbacks.Diagnostics
-	if handler == nil {
-		return
-	}
-	if !streamStop.Observed {
+	if handler == nil || !streamStop.Observed {
 		return
 	}
 	handler(DiagnosticEvent{
@@ -752,35 +695,10 @@ func (c *sessionCore) emitStreamDiagnostic(streamStop StreamStopDiagnostics) {
 }
 
 func (c *sessionCore) sendInternalRawMessage(message map[string]any, sessionID string) error {
-	if err := c.requireSandboxReadyForSend(); err != nil {
-		return err
-	}
-	if !c.isConnected() {
-		return ErrNotConnected
-	}
 	if len(message) == 0 {
 		return nil
 	}
-
-	payload := cloneMap(message)
-	if payload["session_id"] == nil {
-		effectiveSessionID := sessionID
-		if effectiveSessionID == "" {
-			effectiveSessionID = c.currentSessionID()
-		}
-		payload["session_id"] = effectiveSessionID
-	}
-	activeTransport := c.currentTransport()
-	if activeTransport == nil {
-		return ErrNotConnected
-	}
-	if err := activeTransport.WriteJSON(payload); err != nil {
-		if transport.IsTransportWriteFailure(err) {
-			c.markTransportFailed(fmt.Errorf("client: send continuation message failed: %w", err))
-		}
-		return fmt.Errorf("client: send continuation message failed: %w", err)
-	}
-	return nil
+	return c.writeOutbound(c.withSessionID(message, sessionID))
 }
 
 func (c *sessionCore) emitMessageFor(streams *sessionStreams, message protocol.ReceivedMessage) bool {

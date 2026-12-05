@@ -218,59 +218,27 @@ func (o SpecificOutput) ToMap() map[string]any {
 
 // NewInput 将 hook callback 输入 map 解码为强类型 Input。
 func NewInput(input map[string]any) Input {
-	// 只深拷贝一次输入 map，避免 ToolInput/ToolResponse 等大载荷重复拷贝。
+	// 只深拷贝一次输入 map，解码标量头字段时跳过大载荷键以避免重复序列化。
 	data := jsonvalue.CloneMapPreserveTypedSlices(input)
-	return Input{
-		EventName:            Event(jsonvalue.StringValue(data["hook_event_name"])),
-		SessionID:            jsonvalue.StringValue(data["session_id"]),
-		TranscriptPath:       jsonvalue.StringValue(data["transcript_path"]),
-		CWD:                  jsonvalue.StringValue(data["cwd"]),
-		PermissionMode:       jsonvalue.StringValue(data["permission_mode"]),
-		AgentID:              jsonvalue.StringValue(data["agent_id"]),
-		AgentType:            jsonvalue.StringValue(data["agent_type"]),
-		ToolName:             jsonvalue.StringValue(data["tool_name"]),
-		ToolInput:            data["tool_input"],
-		ToolResponse:         data["tool_response"],
-		ToolUseID:            jsonvalue.StringValue(data["tool_use_id"]),
-		Error:                jsonvalue.StringValue(data["error"]),
-		ErrorDetails:         jsonvalue.StringValue(data["error_details"]),
-		IsInterrupt:          jsonvalue.BoolValue(data["is_interrupt"]),
-		Reason:               jsonvalue.StringValue(data["reason"]),
-		Message:              jsonvalue.StringValue(data["message"]),
-		Title:                jsonvalue.StringValue(data["title"]),
-		NotificationType:     jsonvalue.StringValue(data["notification_type"]),
-		Prompt:               jsonvalue.StringValue(data["prompt"]),
-		Source:               jsonvalue.StringValue(data["source"]),
-		Model:                jsonvalue.StringValue(data["model"]),
-		Trigger:              jsonvalue.StringValue(data["trigger"]),
-		StopHookActive:       jsonvalue.BoolPointer(data["stop_hook_active"]),
-		LastAssistantMessage: jsonvalue.StringValue(data["last_assistant_message"]),
-		AgentTranscriptPath:  jsonvalue.StringValue(data["agent_transcript_path"]),
-		CustomInstructions:   data["custom_instructions"],
-		CompactSummary:       jsonvalue.StringValue(data["compact_summary"]),
-		TaskID:               jsonvalue.StringValue(data["task_id"]),
-		TaskSubject:          jsonvalue.StringValue(data["task_subject"]),
-		TaskDescription:      jsonvalue.StringValue(data["task_description"]),
-		MCPServerName:        jsonvalue.StringValue(data["mcp_server_name"]),
-		Mode:                 jsonvalue.StringValue(data["mode"]),
-		URL:                  jsonvalue.StringValue(data["url"]),
-		ElicitationID:        jsonvalue.StringValue(data["elicitation_id"]),
-		RequestedSchema:      optionalAnyMap(data["requested_schema"]),
-		Action:               jsonvalue.StringValue(data["action"]),
-		Content:              optionalAnyMap(data["content"]),
-		FilePath:             jsonvalue.StringValue(data["file_path"]),
-		MemoryType:           jsonvalue.StringValue(data["memory_type"]),
-		LoadReason:           jsonvalue.StringValue(data["load_reason"]),
-		Globs:                jsonvalue.StringSliceValue(data["globs"]),
-		TriggerFilePath:      jsonvalue.StringValue(data["trigger_file_path"]),
-		ParentFilePath:       jsonvalue.StringValue(data["parent_file_path"]),
-		Name:                 jsonvalue.StringValue(data["name"]),
-		WorktreePath:         jsonvalue.StringValue(data["worktree_path"]),
-		OldCWD:               jsonvalue.StringValue(data["old_cwd"]),
-		NewCWD:               jsonvalue.StringValue(data["new_cwd"]),
-		FileEvent:            jsonvalue.StringValue(data["event"]),
-		Data:                 data,
+	var out Input
+	if len(data) > 0 {
+		headers := make(map[string]any, len(data))
+		for key, value := range data {
+			switch key {
+			case "tool_input", "tool_response", "custom_instructions", "requested_schema", "content":
+				continue
+			}
+			headers[key] = value
+		}
+		out = jsonvalue.DecodeMapInto[Input](headers)
 	}
+	out.ToolInput = data["tool_input"]
+	out.ToolResponse = data["tool_response"]
+	out.CustomInstructions = data["custom_instructions"]
+	out.RequestedSchema = optionalAnyMap(data["requested_schema"])
+	out.Content = optionalAnyMap(data["content"])
+	out.Data = data
+	return out
 }
 
 func optionalAnyMap(value any) map[string]any {

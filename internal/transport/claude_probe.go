@@ -15,8 +15,6 @@ import (
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/supervision"
 )
 
-const claudeNativeSandboxProbeTimeout = 2 * time.Second
-
 // verifyClaudeNativeSandboxSettings checks the exact generated --settings JSON
 // before starting Claude. The CLI owns the actual OS enforcement; this check
 // prevents a duplicate or user-supplied settings argument from replacing the
@@ -68,40 +66,8 @@ func verifyClaudeNativeSandboxCommand(parent context.Context, command processCom
 	if count != 1 || strings.TrimSpace(settingsValue) == "" {
 		return errors.New("process: Claude native sandbox command probe requires one generated --settings object")
 	}
-	if err := parent.Err(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(parent, claudeNativeSandboxProbeTimeout)
-	defer cancel()
-	cmd := exec.Command(command.executable, command.arguments([]string{"--settings", settingsValue, "--help"})...)
-	cmd.Dir = config.CWD
-	cmd.Env = buildClaudeRestrictedProbeEnvironment(config.Env, config.CWD, config.ControlWireDialect)
-	if err := applyCommandUser(cmd, config.User); err != nil {
-		return fmt.Errorf("process: Claude native sandbox probe user setup failed: %w", err)
-	}
-	configureProcessSession(cmd)
-	var stdout, stderr limitedProbeBuffer
-	stdout.limit = claudeRestrictedProbeLimit
-	stderr.limit = claudeRestrictedProbeLimit
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := runConfiguredProbe(ctx, cmd, config, supervision.ClaudeSandboxProbe); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return errors.Join(fmt.Errorf("process: Claude native sandbox probe timed out after %s", claudeNativeSandboxProbeTimeout), err)
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return errors.Join(ctx.Err(), err)
-		}
-		return fmt.Errorf("process: Claude CLI rejected native sandbox settings probe: %w", err)
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	output := strings.ToLower(stdout.String() + "\n" + stderr.String())
-	if !bytes.Contains([]byte(output), []byte("--settings")) {
-		return errors.New("process: Claude native sandbox probe did not advertise --settings")
-	}
-	return nil
+	return runClaudeFlagProbe(parent, command, config, supervision.ClaudeSandboxProbe, "Claude native sandbox",
+		[]string{"--settings", settingsValue, "--help"}, "--settings", "process: Claude CLI rejected native sandbox settings probe")
 }
 
 func processArgumentValue(arguments []string, name string) (string, int) {
@@ -134,45 +100,53 @@ const (
 // Windows PowerShell shim when applicable) with a no-prompt parser probe. The
 // probe intentionally receives a scrubbed environment: checking a flag must
 // not expose Provider credentials or proxy secrets to a helper process.
-func verifyClaudeRestrictedCommand(
-	parent context.Context,
-	command processCommand,
-	config ProcessConfig,
-) error {
+func verifyClaudeRestrictedCommand(parent context.Context, command processCommand, config ProcessConfig) error {
+	return runClaudeFlagProbe(parent, command, config, supervision.ClaudeRestrictedProbe, "Claude restricted",
+		[]string{"--restricted", "--help"}, "--restricted", "process: Claude CLI does not accept --restricted")
+}
+
+func newScrubbedProbeCommand(command processCommand, config ProcessConfig, args []string) (*exec.Cmd, error) {
+	cmd := exec.Command(command.executable, command.arguments(args)...)
+	cmd.Dir = config.CWD
+	cmd.Env = buildClaudeRestrictedProbeEnvironment(config.Env, config.CWD, config.ControlWireDialect)
+	if err := applyCommandUser(cmd, config.User); err != nil {
+		return nil, err
+	}
+	configureProcessSession(cmd)
+	return cmd, nil
+}
+
+func runClaudeFlagProbe(parent context.Context, command processCommand, config ProcessConfig, purpose supervision.Purpose, label string, probeArgs []string, expectedFlag, rejectPrefix string) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(parent, claudeRestrictedProbeTimeout)
 	defer cancel()
 
-	cmd := exec.Command(command.executable, command.arguments([]string{"--restricted", "--help"})...)
-	cmd.Dir = config.CWD
-	cmd.Env = buildClaudeRestrictedProbeEnvironment(config.Env, config.CWD, config.ControlWireDialect)
-	if err := applyCommandUser(cmd, config.User); err != nil {
-		return fmt.Errorf("process: Claude restricted probe user setup failed: %w", err)
+	cmd, err := newScrubbedProbeCommand(command, config, probeArgs)
+	if err != nil {
+		return fmt.Errorf("process: %s probe user setup failed: %w", label, err)
 	}
-	configureProcessSession(cmd)
-
 	var stdout, stderr limitedProbeBuffer
 	stdout.limit = claudeRestrictedProbeLimit
 	stderr.limit = claudeRestrictedProbeLimit
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := runConfiguredProbe(ctx, cmd, config, supervision.ClaudeRestrictedProbe); err != nil {
+	if err := runConfiguredProbe(ctx, cmd, config, purpose); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return errors.Join(fmt.Errorf("process: Claude restricted probe timed out after %s", claudeRestrictedProbeTimeout), err)
+			return errors.Join(fmt.Errorf("process: %s probe timed out after %s", label, claudeRestrictedProbeTimeout), err)
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return errors.Join(ctx.Err(), err)
 		}
-		return fmt.Errorf("process: Claude CLI does not accept --restricted: %w", err)
+		return fmt.Errorf("%s: %w", rejectPrefix, err)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	output := strings.ToLower(stdout.String() + "\n" + stderr.String())
-	if !strings.Contains(output, "--restricted") {
-		return errors.New("process: Claude restricted probe did not advertise --restricted")
+	if !strings.Contains(output, expectedFlag) {
+		return fmt.Errorf("process: %s probe did not advertise %s", label, expectedFlag)
 	}
 	return nil
 }
@@ -190,16 +164,12 @@ func buildClaudeRestrictedProbeEnvironment(
 	filtered := make([]string, 0, len(environment))
 	for _, entry := range environment {
 		key, _, ok := splitProcessEnvironmentEntry(entry)
-		if !ok || claudeRestrictedProbeSecretKey(key) {
+		if !ok || inheritedProcessEnvironmentSecretKey(key) {
 			continue
 		}
 		filtered = append(filtered, entry)
 	}
 	return filtered
-}
-
-func claudeRestrictedProbeSecretKey(key string) bool {
-	return inheritedProcessEnvironmentSecretKey(key)
 }
 
 type limitedProbeBuffer struct {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestNativeUnavailableRejectsCaptureAndRestore(t *testing.T) {
-	if _, err := Capture(202); !errors.Is(err, ErrUnavailable) {
+	if _, err := capture(newKernel(), 202); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("capture: %v", err)
 	}
 	r := Registration{Version: 1, BootID: testBoot, CoalitionID: 91, OwnerUID: 501}

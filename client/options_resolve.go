@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -15,12 +14,10 @@ import (
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/agent"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/transport"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/supervision"
 )
 
 const (
@@ -107,7 +104,7 @@ func decodeInlineSettingsObject(raw string) (map[string]any, bool, error) {
 
 func (o Options) normalized() (Options, error) {
 	result := o
-	result.DirectConnect = cloneDirectConnectOptions(result.DirectConnect)
+	result.DirectConnect = clonePtr(result.DirectConnect)
 	result.Session.ID = strings.TrimSpace(result.Session.ID)
 	result.System.File = strings.TrimSpace(result.System.File)
 	result.MCP.Config = strings.TrimSpace(result.MCP.Config)
@@ -189,7 +186,7 @@ func (o Options) normalized() (Options, error) {
 		return Options{}, err
 	}
 
-	result.Env = cloneStringMap(result.Env)
+	result.Env = cloneMapOrNil(result.Env)
 	if result.Env == nil {
 		result.Env = map[string]string{}
 	}
@@ -203,7 +200,7 @@ func (o Options) normalized() (Options, error) {
 	default:
 		return Options{}, fmt.Errorf("client: unsupported env inheritance mode %q", result.EnvInheritance)
 	}
-	result.UnsetEnv = normalizeEnvKeyList(result.UnsetEnv)
+	result.UnsetEnv = dedupTrimmedStrings(result.UnsetEnv, false)
 	traceContext, err := normalizeTraceContext(result.TraceContext)
 	if err != nil {
 		return Options{}, err
@@ -222,7 +219,7 @@ func (o Options) normalized() (Options, error) {
 		}
 		result.RuntimeConfig = cfg
 	}
-	result.ExtraArgs = cloneStringMap(result.ExtraArgs)
+	result.ExtraArgs = cloneMapOrNil(result.ExtraArgs)
 	if result.ExtraArgs == nil {
 		result.ExtraArgs = map[string]string{}
 	}
@@ -236,7 +233,7 @@ func (o Options) normalized() (Options, error) {
 			return Options{}, err
 		}
 	}
-	result.MCP.Servers = cloneMCPServerConfigs(result.MCP.Servers)
+	result.MCP.Servers = cloneMapOrNil(result.MCP.Servers)
 	if result.MCP.Servers == nil {
 		result.MCP.Servers = map[string]mcp.ServerConfig{}
 	}
@@ -244,7 +241,7 @@ func (o Options) normalized() (Options, error) {
 	if result.Hooks.Matchers == nil {
 		result.Hooks.Matchers = map[hook.Event][]hook.Matcher{}
 	}
-	result.MCP.SDKServers = cloneSDKMCPServers(result.MCP.SDKServers)
+	result.MCP.SDKServers = cloneMapOrNil(result.MCP.SDKServers)
 	if result.MCP.SDKServers == nil {
 		result.MCP.SDKServers = map[string]mcp.SDKMCPServer{}
 	}
@@ -452,154 +449,50 @@ func (s SkillOptions) controlValue() *[]string {
 }
 
 func normalizeSkillNames(names []string) []string {
-	if len(names) == 0 {
+	return dedupTrimmedStrings(names, true)
+}
+
+// dedupTrimmedStrings 去除空白并保序去重，foldCase 控制是否按大小写不敏感判重。
+func dedupTrimmedStrings(values []string, foldCase bool) []string {
+	if len(values) == 0 {
 		return nil
 	}
-	seen := map[string]struct{}{}
-	result := make([]string, 0, len(names))
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
 			continue
 		}
-		key := strings.ToLower(name)
+		key := trimmed
+		if foldCase {
+			key = strings.ToLower(trimmed)
+		}
 		if _, exists := seen[key]; exists {
 			continue
 		}
 		seen[key] = struct{}{}
-		result = append(result, name)
+		result = append(result, trimmed)
+	}
+	if len(result) == 0 {
+		return nil
 	}
 	return result
 }
 
-type resolvedDirectConnectConfig struct {
-	URL                  string
-	SessionKey           string
-	DeleteSessionOnClose bool
-	DialTimeout          time.Duration
-	HTTPClient           *http.Client
-}
-
-type resolvedSystemPromptPreset struct {
-	Append string
-}
-
-type resolvedToolsPreset struct {
-	Preset string
-}
-
-type resolvedThinkingConfig struct {
-	Type         string
-	BudgetTokens int
-	Display      string
-}
-
-type resolvedOutputFormat struct {
-	Type   string
-	Schema map[string]any
-}
-
-type resolvedTaskBudget struct {
-	Total int
-}
-
-type resolvedOptions struct {
-	ProcessSupervision              supervision.Factory
-	RuntimeKind                     RuntimeKind
-	CommandPath                     string
-	Executable                      string
-	ExecutableArgs                  []string
-	PathToExecutable                string
-	CWD                             string
-	User                            string
-	MaxBufferSize                   int
-	SystemPrompt                    string
-	SystemPromptFile                string
-	SystemPromptPreset              *resolvedSystemPromptPreset
-	AppendSystemPrompt              string
-	Tools                           []string
-	ToolsPreset                     *resolvedToolsPreset
-	AllowedTools                    []string
-	DisallowedTools                 []string
-	Skills                          SkillOptions
-	PermissionMode                  permission.Mode
-	AllowDangerouslySkipPermissions bool
-	PermissionPromptToolName        string
-	ContinueConversation            bool
-	Resume                          string
-	SessionID                       string
-	ResumeSessionAt                 string
-	SessionTitle                    string
-	Agent                           string
-	Model                           string
-	FallbackModel                   string
-	Betas                           []string
-	MaxTurns                        int
-	MaxBudgetUSD                    float64
-	TaskBudget                      *resolvedTaskBudget
-	PersistSession                  *bool
-	Settings                        string
-	SettingsObject                  map[string]any
-	Sandbox                         *SandboxSettings
-	SettingSources                  []string
-	OutputFormat                    *resolvedOutputFormat
-	ExcludeDynamicSections          *bool
-	AdditionalDirectories           []string
-	MCPConfig                       string
-	MCPSerialized                   map[string]any
-	StrictMCPConfig                 bool
-	MaxThinkingTokens               int
-	Thinking                        *resolvedThinkingConfig
-	Effort                          string
-	EnableFileCheckpointing         bool
-	DirectConnect                   *resolvedDirectConnectConfig
-	Env                             map[string]string
-	EnvInheritance                  EnvInheritance
-	UnsetEnv                        []string
-	TraceContext                    *TraceContext
-	RuntimeConfig                   *RuntimeConfig
-	ExtraArgs                       map[string]string
-	ExtraBoolArgs                   []string
-	IncludeHookEvents               bool
-	IncludePartialMessages          bool
-	ForkSession                     bool
-	OAuthTokenHandler               OAuthTokenHandler
-	Stderr                          func(string)
-	Diagnostics                     DiagnosticHandler
-	ProcessSignalHandler            ProcessSignalHandler
-	Debug                           bool
-	DebugFile                       string
-}
-
-func (o resolvedOptions) OutputSchema() map[string]any {
-	if o.OutputFormat != nil && len(o.OutputFormat.Schema) > 0 {
-		return o.OutputFormat.Schema
-	}
-	return nil
-}
-
-func (o resolvedOptions) AllowsDangerouslySkipPermissions() bool {
-	if o.AllowDangerouslySkipPermissions || o.PermissionMode == permission.ModeBypassPermissions {
-		return true
-	}
-	for _, key := range o.ExtraBoolArgs {
-		normalized := strings.TrimPrefix(strings.TrimSpace(key), "--")
-		if normalized == "allow-dangerously-skip-permissions" || normalized == "dangerously-skip-permissions" {
-			return true
-		}
-	}
-	return false
-}
 func (o Options) directConnectConfig() (transport.DirectConnectConfig, error) {
-	return buildDirectConnectTransportConfig(o.resolveOptionsLenient())
+	normalized, _ := o.resolveForLaunchLenient()
+	return buildDirectConnectTransportConfig(normalized)
 }
 
 func (o Options) processConfig() transport.ProcessConfig {
-	return buildProcessTransportConfig(o.resolveOptionsLenient())
+	normalized, serializedMCP := o.resolveForLaunchLenient()
+	return buildProcessTransportConfig(normalized, serializedMCP)
 }
 
 func (o Options) buildArgs() []string {
-	return buildProcessTransportArgs(o.resolveOptionsLenient())
+	normalized, serializedMCP := o.resolveForLaunchLenient()
+	return buildProcessTransportArgs(normalized, serializedMCP)
 }
 
 func (o Options) allowsDangerouslySkipPermissions() bool {
@@ -622,163 +515,25 @@ func (o Options) outputSchema() map[string]any {
 	return nil
 }
 
-func (o Options) resolveOptions() (resolvedOptions, error) {
-	return o.buildResolvedOptions(true)
-}
-
-func (o Options) resolveOptionsLenient() resolvedOptions {
-	config, _ := o.buildResolvedOptions(false)
-	return config
-}
-
-func (o Options) buildResolvedOptions(strictMCP bool) (resolvedOptions, error) {
-	normalizedOptions, err := o.normalized()
+// resolveForLaunch 归一化 Options 并序列化 MCP 服务配置，供 transport 构造与启动快照复用。
+func (o Options) resolveForLaunch(strictMCP bool) (Options, map[string]any, error) {
+	normalized, err := o.normalized()
 	if err != nil {
-		return resolvedOptions{}, err
+		return Options{}, nil, err
 	}
-	o = normalizedOptions
-	serializedServers, _, err := mcpbridge.SerializeServers(o.resolvedMCPServers())
+	serializedMCP, _, err := mcpbridge.SerializeServers(normalized.resolvedMCPServers())
 	if err != nil && strictMCP {
-		return resolvedOptions{}, err
+		return Options{}, nil, err
 	}
 	if err != nil {
-		serializedServers = map[string]any{}
+		serializedMCP = map[string]any{}
 	}
-
-	var systemPromptPreset *resolvedSystemPromptPreset
-	if o.System.Preset != nil {
-		systemPromptPreset = &resolvedSystemPromptPreset{
-			Append: o.System.Preset.Append,
-		}
-	}
-	var toolsPreset *resolvedToolsPreset
-	if o.Tools.Preset != nil {
-		toolsPreset = &resolvedToolsPreset{Preset: o.Tools.Preset.Preset}
-	}
-	var taskBudget *resolvedTaskBudget
-	if o.Runtime.TaskBudget != nil {
-		taskBudget = &resolvedTaskBudget{Total: o.Runtime.TaskBudget.Total}
-	}
-	var thinking *resolvedThinkingConfig
-	if o.Runtime.Thinking != nil {
-		thinking = &resolvedThinkingConfig{
-			Type:         string(o.Runtime.Thinking.Type),
-			BudgetTokens: o.Runtime.Thinking.BudgetTokens,
-			Display:      string(o.Runtime.Thinking.Display),
-		}
-	}
-	var outputFormat *resolvedOutputFormat
-	if o.OutputFormat != nil {
-		outputFormat = &resolvedOutputFormat{
-			Type:   string(o.OutputFormat.Type),
-			Schema: cloneAnyMap(o.OutputFormat.Schema),
-		}
-	}
-	var directConnect *resolvedDirectConnectConfig
-	if o.DirectConnect != nil {
-		directConnect = &resolvedDirectConnectConfig{
-			URL:                  o.DirectConnect.URL,
-			SessionKey:           o.DirectConnect.SessionKey,
-			DeleteSessionOnClose: o.DirectConnect.DeleteSessionOnClose,
-			DialTimeout:          o.DirectConnect.DialTimeout,
-			HTTPClient:           o.DirectConnect.HTTPClient,
-		}
-	}
-
-	appendSystemPrompt := combinedSystemAppendPrompt(o.System)
-	if _, materialized := o.ExtraArgs["append-system-prompt-file"]; materialized {
-		appendSystemPrompt = ""
-	}
-	return resolvedOptions{
-		RuntimeKind:                     o.Runtime.Kind,
-		CommandPath:                     o.CLIPath,
-		Executable:                      o.Executable,
-		ExecutableArgs:                  append([]string(nil), o.ExecutableArgs...),
-		PathToExecutable:                o.PathToExecutable,
-		CWD:                             o.CWD,
-		User:                            o.User,
-		MaxBufferSize:                   o.MaxBufferSize,
-		SystemPrompt:                    o.System.Text,
-		SystemPromptFile:                o.System.File,
-		SystemPromptPreset:              systemPromptPreset,
-		AppendSystemPrompt:              appendSystemPrompt,
-		Tools:                           append([]string(nil), o.Tools.Available...),
-		ToolsPreset:                     toolsPreset,
-		AllowedTools:                    append([]string(nil), o.Tools.Allow...),
-		DisallowedTools:                 append([]string(nil), o.Tools.Deny...),
-		Skills:                          o.Skills,
-		PermissionMode:                  o.Runtime.PermissionMode,
-		AllowDangerouslySkipPermissions: o.Runtime.AllowDangerouslySkipPermissions,
-		PermissionPromptToolName:        o.Runtime.PermissionPromptToolName,
-		ContinueConversation:            o.Session.ContinueLatest,
-		Resume:                          o.Session.ResumeID,
-		SessionID:                       o.Session.ID,
-		ResumeSessionAt:                 o.Session.ResumeAt,
-		SessionTitle:                    o.Session.Title,
-		Agent:                           o.Agent,
-		Model:                           o.Model,
-		FallbackModel:                   o.FallbackModel,
-		Betas:                           append([]string(nil), o.Betas...),
-		MaxTurns:                        o.Runtime.MaxTurns,
-		MaxBudgetUSD:                    o.Runtime.MaxBudgetUSD,
-		TaskBudget:                      taskBudget,
-		PersistSession:                  cloneBoolPointer(o.Session.Persist),
-		Settings:                        o.Settings,
-		SettingsObject:                  jsonvalue.CloneMapPreserveTypedSlices(o.SettingsObject),
-		Sandbox:                         cloneSandboxSettings(o.Sandbox),
-		SettingSources:                  append([]string(nil), o.SettingSources...),
-		OutputFormat:                    outputFormat,
-		ExcludeDynamicSections:          cloneBoolPointer(o.System.ExcludeDynamicSections),
-		AdditionalDirectories:           append([]string(nil), o.AdditionalDirectories...),
-		MCPConfig:                       o.MCP.Config,
-		MCPSerialized:                   serializedServers,
-		StrictMCPConfig:                 o.MCP.StrictConfig,
-		MaxThinkingTokens:               o.Runtime.MaxThinkingTokens,
-		Thinking:                        thinking,
-		Effort:                          string(o.Runtime.Effort),
-		EnableFileCheckpointing:         o.Runtime.EnableFileCheckpointing,
-		DirectConnect:                   directConnect,
-		Env:                             cloneStringMap(o.Env),
-		EnvInheritance:                  o.EnvInheritance,
-		UnsetEnv:                        append([]string(nil), o.UnsetEnv...),
-		TraceContext:                    cloneTraceContext(o.TraceContext),
-		RuntimeConfig:                   o.RuntimeConfig.Clone(),
-		ExtraArgs:                       cloneStringMap(o.ExtraArgs),
-		ExtraBoolArgs:                   append([]string(nil), o.ExtraBoolArgs...),
-		IncludeHookEvents:               o.Hooks.IncludeEvents,
-		IncludePartialMessages:          o.IncludePartialMessages,
-		ForkSession:                     o.Session.Fork,
-		OAuthTokenHandler:               o.Callbacks.OAuthTokenHandler,
-		Stderr:                          o.Callbacks.Stderr,
-		Diagnostics:                     o.Callbacks.Diagnostics,
-		ProcessSignalHandler:            o.Callbacks.ProcessSignalHandler,
-		ProcessSupervision:              o.ProcessSupervision,
-		Debug:                           o.Runtime.Debug,
-		DebugFile:                       o.Runtime.DebugFile,
-	}, nil
+	return normalized, serializedMCP, nil
 }
 
-func normalizeEnvKeyList(keys []string) []string {
-	if len(keys) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(keys))
-	result := make([]string, 0, len(keys))
-	for _, key := range keys {
-		trimmed := strings.TrimSpace(key)
-		if trimmed == "" {
-			continue
-		}
-		if _, exists := seen[trimmed]; exists {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		result = append(result, trimmed)
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
+func (o Options) resolveForLaunchLenient() (Options, map[string]any) {
+	normalized, serializedMCP, _ := o.resolveForLaunch(false)
+	return normalized, serializedMCP
 }
 
 // ShadowedPermissionTools 检查当配置了 PermissionHandler 时，哪些 Tools.Allow 规则会直接放行从而遮蔽审批回调。
@@ -845,14 +600,6 @@ func validateExtraFlagName(flag string) error {
 		}
 	}
 	return nil
-}
-
-func cloneTraceContext(tc *TraceContext) *TraceContext {
-	if tc == nil {
-		return nil
-	}
-	copied := *tc
-	return &copied
 }
 
 // normalizeTraceContext 校验并返回克隆后的 W3C TraceContext。

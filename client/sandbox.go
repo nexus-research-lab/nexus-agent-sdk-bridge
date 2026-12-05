@@ -19,6 +19,24 @@ type nxsSandboxCapabilitySpec struct {
 	applyInit          func(*protocol.ControlRequest, *SandboxSettings)
 }
 
+func requireSandboxAndFileTools(message string) func(Options, *SandboxSettings) error {
+	return func(_ Options, s *SandboxSettings) error {
+		if !s.RequireSandbox || !s.RequireFileTools {
+			return errors.New(message)
+		}
+		return nil
+	}
+}
+
+func requireSandboxAndStrictMCP(message string) func(Options, *SandboxSettings) error {
+	return func(o Options, s *SandboxSettings) error {
+		if !s.RequireSandbox || !o.MCP.StrictConfig {
+			return errors.New(message)
+		}
+		return nil
+	}
+}
+
 // nxsSandboxCapabilitySpecs 是所有 nxs 沙箱子能力的唯一声明表，统一驱动
 // 启动校验、initialize 协商字段、能力查询、发送准入和重启指纹。
 var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
@@ -49,12 +67,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxSearchToolsProtocolCapability,
 		fingerprintKey:     "require_search_tools",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireSearchTools },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("搜索工具沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("搜索工具沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxSearchTools = s.RequireSearchTools
 		},
@@ -64,12 +77,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxMediaFilesProtocolCapability,
 		fingerprintKey:     "require_media_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireMediaFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("媒体文件沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("媒体文件沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxMediaFiles = s.RequireMediaFiles
 		},
@@ -94,12 +102,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxMCPNetworkProtocolCapability,
 		fingerprintKey:     "require_mcp_network",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPNetwork },
-		validate: func(o Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !o.MCP.StrictConfig {
-				return errors.New("MCP 网络沙箱要求必需沙箱及显式 MCP 配置")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndStrictMCP("MCP 网络沙箱要求必需沙箱及显式 MCP 配置"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxMCPNetwork = s.RequireMCPNetwork
 		},
@@ -109,12 +112,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxMCPHelpersProtocolCapability,
 		fingerprintKey:     "require_mcp_helpers",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPHelpers },
-		validate: func(o Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !o.MCP.StrictConfig {
-				return errors.New("MCP 认证 helper 要求必需沙箱及显式 MCP 配置")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndStrictMCP("MCP 认证 helper 要求必需沙箱及显式 MCP 配置"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxMCPHelpers = s.RequireMCPHelpers
 		},
@@ -124,12 +122,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxMCPStdioProtocolCapability,
 		fingerprintKey:     "require_mcp_stdio",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireMCPStdio },
-		validate: func(o Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !o.MCP.StrictConfig {
-				return errors.New("MCP stdio 要求必需沙箱及显式 MCP 配置")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndStrictMCP("MCP stdio 要求必需沙箱及显式 MCP 配置"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxMCPStdio = s.RequireMCPStdio
 		},
@@ -139,12 +132,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxNotebookFilesProtocolCapability,
 		fingerprintKey:     "require_notebook_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireNotebookFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("Notebook 文件沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("Notebook 文件沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxNotebookFiles = s.RequireNotebookFiles
 		},
@@ -154,12 +142,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxSkillFilesProtocolCapability,
 		fingerprintKey:     "require_skill_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireSkillFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("Skill 文件沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("Skill 文件沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxSkillFiles = s.RequireSkillFiles
 		},
@@ -169,12 +152,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxContextFilesProtocolCapability,
 		fingerprintKey:     "require_context_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireContextFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("上下文文件沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("上下文文件沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxContextFiles = s.RequireContextFiles
 		},
@@ -184,12 +162,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxProjectFilesProtocolCapability,
 		fingerprintKey:     "require_project_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireProjectFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("项目定义文件沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("项目定义文件沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxProjectFiles = s.RequireProjectFiles
 		},
@@ -199,12 +172,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxManagedPolicyProtocolCapability,
 		fingerprintKey:     "require_managed_policy",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireManagedPolicy },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("托管策略沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("托管策略沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxManagedPolicy = s.RequireManagedPolicy
 		},
@@ -214,12 +182,7 @@ var nxsSandboxCapabilitySpecs = []nxsSandboxCapabilitySpec{
 		protocolCapability: sandboxSettingsFilesProtocolCapability,
 		fingerprintKey:     "require_settings_files",
 		enabled:            func(s *SandboxSettings) bool { return s.RequireSettingsFiles },
-		validate: func(_ Options, s *SandboxSettings) error {
-			if !s.RequireSandbox || !s.RequireFileTools {
-				return errors.New("普通配置沙箱要求同时启用必需沙箱和文件工具合同")
-			}
-			return nil
-		},
+		validate:           requireSandboxAndFileTools("普通配置沙箱要求同时启用必需沙箱和文件工具合同"),
 		applyInit: func(req *protocol.ControlRequest, s *SandboxSettings) {
 			req.RequiredSandboxSettingsFiles = s.RequireSettingsFiles
 		},
@@ -279,6 +242,20 @@ func isBypassPermissionFlag(name string) bool {
 	return name == "dangerously-skip-permissions" || name == "allow-dangerously-skip-permissions"
 }
 
+func checkExtraFlags(options Options, check func(flag, source string) error) error {
+	for _, arg := range options.ExtraBoolArgs {
+		if err := check(normalizeCLIArgName(arg), "ExtraBoolArgs"); err != nil {
+			return err
+		}
+	}
+	for key := range options.ExtraArgs {
+		if err := check(normalizeCLIArgName(key), "ExtraArgs"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // validateClaudeRestrictedOptions 在启动 transport 前校验 Claude 专属的类型化
 // 启动合同。标记的实际执行仍由 Claude 负责；Bridge 只证明将以该参数启动所选程序。
 func validateClaudeRestrictedOptions(options Options) error {
@@ -302,37 +279,25 @@ func validateClaudeRestrictedOptions(options Options) error {
 		if settings.AllowUnsandboxedCommands == nil || *settings.AllowUnsandboxedCommands {
 			return errors.New("client: Claude native sandbox must reject unsandboxed commands")
 		}
-		for _, arg := range options.ExtraBoolArgs {
-			normalized := normalizeCLIArgName(arg)
-			if isBypassPermissionFlag(normalized) {
+		if err := checkExtraFlags(options, func(flag, source string) error {
+			if isBypassPermissionFlag(flag) {
 				return errors.New("client: Claude native sandbox cannot be combined with bypass permissions")
 			}
-			if normalized == "settings" {
-				return errors.New("client: Claude native sandbox settings cannot be overridden by ExtraBoolArgs")
+			if flag == "settings" {
+				return fmt.Errorf("client: Claude native sandbox settings cannot be overridden by %s", source)
 			}
-		}
-		for key := range options.ExtraArgs {
-			normalized := normalizeCLIArgName(key)
-			if isBypassPermissionFlag(normalized) {
-				return errors.New("client: Claude native sandbox cannot be combined with bypass permissions")
-			}
-			if normalized == "settings" {
-				return errors.New("client: Claude native sandbox settings cannot be overridden by ExtraArgs")
-			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	if settings == nil || !settings.RequireClaudeRestricted {
-		for _, arg := range options.ExtraBoolArgs {
-			if normalizeCLIArgName(arg) == "restricted" {
-				return fmt.Errorf("client: Claude --restricted must be requested with SandboxSettings.RequireClaudeRestricted")
+		return checkExtraFlags(options, func(flag, _ string) error {
+			if flag == "restricted" {
+				return errors.New("client: Claude --restricted must be requested with SandboxSettings.RequireClaudeRestricted")
 			}
-		}
-		for key := range options.ExtraArgs {
-			if normalizeCLIArgName(key) == "restricted" {
-				return fmt.Errorf("client: Claude --restricted must be requested with SandboxSettings.RequireClaudeRestricted")
-			}
-		}
-		return nil
+			return nil
+		})
 	}
 	if normalizedRuntimeKind(options.Runtime.Kind) != RuntimeClaude {
 		return &UnsupportedCapabilityError{Capability: CapabilityClaudeRestricted}
@@ -340,25 +305,15 @@ func validateClaudeRestrictedOptions(options Options) error {
 	if options.Runtime.PermissionMode == permission.ModeBypassPermissions || options.Runtime.AllowDangerouslySkipPermissions {
 		return errors.New("client: Claude restricted mode cannot be combined with bypass permissions")
 	}
-	for _, arg := range options.ExtraBoolArgs {
-		normalized := normalizeCLIArgName(arg)
-		if normalized == "restricted" {
+	return checkExtraFlags(options, func(flag, _ string) error {
+		if flag == "restricted" {
 			return errors.New("client: Claude --restricted must be supplied by SandboxSettings.RequireClaudeRestricted exactly once")
 		}
-		if isBypassPermissionFlag(normalized) {
+		if isBypassPermissionFlag(flag) {
 			return errors.New("client: Claude restricted mode cannot be combined with bypass permissions")
 		}
-	}
-	for key := range options.ExtraArgs {
-		normalized := normalizeCLIArgName(key)
-		if normalized == "restricted" {
-			return errors.New("client: Claude --restricted must be supplied by SandboxSettings.RequireClaudeRestricted exactly once")
-		}
-		if isBypassPermissionFlag(normalized) {
-			return errors.New("client: Claude restricted mode cannot be combined with bypass permissions")
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // validateSandboxRequirements 拒绝互相矛盾的要求，以及未实现该协议的运行时。

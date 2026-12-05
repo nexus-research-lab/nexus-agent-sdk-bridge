@@ -562,7 +562,7 @@ func TestErrAbortedAndCancellation(t *testing.T) {
 	}
 
 	core := newSessionCore(Options{})
-	core.setReadError(context.Canceled)
+	core.lifecycle.setReadError(context.Canceled)
 	close(core.streams.readDone)
 	if err := core.Wait(); !errors.Is(err, ErrAborted) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Wait(canceled) = %v, want ErrAborted+Canceled", err)

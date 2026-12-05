@@ -56,7 +56,7 @@ func TestHandleControlRequestMarksTransportFailedWhenResponseWriteFails(t *testi
 	if core.isConnected() {
 		t.Fatal("session should be marked disconnected after control response write failure")
 	}
-	readErr := core.getReadError()
+	readErr := core.lifecycle.readError()
 	if readErr == nil || !strings.Contains(readErr.Error(), "send control response failed") ||
 		!strings.Contains(readErr.Error(), "Stream closed") {
 		t.Fatalf("read error missing control response failure detail: %v", readErr)
@@ -626,7 +626,7 @@ func TestAutoReviewPermissionRequestPreservesHumanReason(t *testing.T) {
 
 func TestAutoReviewModeRejectsUnsupportedRuntime(t *testing.T) {
 	core := newSessionCore(Options{})
-	core.lifecycle.setConnectedLocked(true)
+	core.lifecycle.setConnected(true)
 	if err := core.setPermissionMode(context.Background(), permission.ModeAuto); err == nil {
 		t.Fatal("unsupported runtime accepted automatic review")
 	}

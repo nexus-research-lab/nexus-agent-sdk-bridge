@@ -59,9 +59,6 @@ type Scope struct {
 	gate         chan struct{}
 }
 
-// Capture 在可信 helper 仍存活、且尚未执行任务时核验原生身份。
-func Capture(pid int) (*Scope, error) { return capture(newKernel(), pid) }
-
 // CapturePeer 将控制连接的内核 audit identity 绑定到引导进程登记。
 // expectedPID 必须由可信 launcher 确定；此函数不验证可执行文件或 job 来源。
 // 调用者必须在确认登记持久化之前保持引导进程等待，不得放行任务。
@@ -90,10 +87,6 @@ func capturePeer(k kernel, fd, expectedPID int) (*Scope, error) {
 		return nil, fmt.Errorf("observe bootstrap peer: %w", err)
 	}
 	return captureIdentity(k, expectedPID, &identity)
-}
-
-func capture(k kernel, pid int) (*Scope, error) {
-	return captureIdentity(k, pid, nil)
 }
 
 func captureIdentity(k kernel, pid int, expected *[8]uint32) (*Scope, error) {

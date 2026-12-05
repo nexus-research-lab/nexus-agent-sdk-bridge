@@ -99,17 +99,22 @@ func GetSessionInfo(sessionID string, options SessionLookupOptions) (*SessionInf
 
 var errStopReadingSessionJSONL = errors.New("stop reading session jsonl")
 
-// GetSessionMessages 读取单个会话中的用户和助手消息。
-func GetSessionMessages(sessionID string, options GetSessionMessagesOptions) ([]SessionMessage, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, errors.New("client: session id is required")
-	}
-	record, err := findSessionRecord(sessionID, options.Directory)
+func requireSessionRecord(sessionID, directory string) (*sessionRecord, error) {
+	record, err := findSessionRecord(sessionID, directory)
 	if err != nil {
 		return nil, err
 	}
 	if record == nil {
 		return nil, os.ErrNotExist
+	}
+	return record, nil
+}
+
+// GetSessionMessages 读取单个会话中的用户和助手消息。
+func GetSessionMessages(sessionID string, options GetSessionMessagesOptions) ([]SessionMessage, error) {
+	record, err := requireSessionRecord(sessionID, options.Directory)
+	if err != nil {
+		return nil, err
 	}
 
 	offset := options.Offset
@@ -160,12 +165,9 @@ func RenameSession(sessionID string, title string, options SessionMutationOption
 	if title == "" {
 		return errors.New("client: session title is required")
 	}
-	record, err := findSessionRecord(sessionID, options.Directory)
+	record, err := requireSessionRecord(sessionID, options.Directory)
 	if err != nil {
 		return err
-	}
-	if record == nil {
-		return os.ErrNotExist
 	}
 	return appendSessionEntry(record.path, sessionTitleEntry{
 		Type:        "custom-title",
@@ -187,12 +189,9 @@ func TagSession(sessionID string, tag *string, options SessionMutationOptions) e
 		}
 		tag = &trimmed
 	}
-	record, err := findSessionRecord(sessionID, options.Directory)
+	record, err := requireSessionRecord(sessionID, options.Directory)
 	if err != nil {
 		return err
-	}
-	if record == nil {
-		return os.ErrNotExist
 	}
 	return appendSessionEntry(record.path, sessionTagEntry{
 		Type:      "session-tag",
@@ -251,39 +250,25 @@ func findSessionRecord(sessionID string, directory string) (*sessionRecord, erro
 	if err != nil {
 		return nil, err
 	}
-	// 先按规范文件名 <sessionID>.jsonl 精确命中，避免大目录全量逐行解析。
+	// 先按规范文件名 <sessionID>.jsonl 精确命中，再回退扫描别名文件，避免大目录全量逐行解析。
 	targetName := sessionID + ".jsonl"
-	for _, file := range files {
-		if filepath.Base(file) != targetName {
-			continue
+	for _, matchExactName := range []bool{true, false} {
+		for _, file := range files {
+			if (filepath.Base(file) == targetName) != matchExactName {
+				continue
+			}
+			record, err := parseSessionFile(file)
+			if err != nil {
+				return nil, err
+			}
+			if record.info.SessionID != sessionID {
+				continue
+			}
+			if directory != "" && !sessionMatchesDirectory(record, directory, true) {
+				continue
+			}
+			return &record, nil
 		}
-		record, err := parseSessionFile(file)
-		if err != nil {
-			return nil, err
-		}
-		if record.info.SessionID != sessionID {
-			continue
-		}
-		if directory != "" && !sessionMatchesDirectory(record, directory, true) {
-			continue
-		}
-		return &record, nil
-	}
-	for _, file := range files {
-		if filepath.Base(file) == targetName {
-			continue
-		}
-		record, err := parseSessionFile(file)
-		if err != nil {
-			return nil, err
-		}
-		if record.info.SessionID != sessionID {
-			continue
-		}
-		if directory != "" && !sessionMatchesDirectory(record, directory, true) {
-			continue
-		}
-		return &record, nil
 	}
 	return nil, nil
 }

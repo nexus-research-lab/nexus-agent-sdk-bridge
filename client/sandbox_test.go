@@ -304,11 +304,11 @@ func claudeNativeSandboxOptions() Options {
 
 func TestClaudeNativeSandboxPreservesBashAndInstallsFailClosedSettings(t *testing.T) {
 	options := claudeNativeSandboxOptions()
-	resolved, err := options.buildResolvedOptions(true)
+	resolved, serializedMCP, err := options.resolveForLaunch(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := buildProcessTransportArgs(resolved)
+	args := buildProcessTransportArgs(resolved, serializedMCP)
 	if countArg(args, "--restricted") != 0 {
 		t.Fatalf("native command sandbox unexpectedly removed Claude tools: %v", args)
 	}
@@ -403,12 +403,12 @@ func claudeRestrictedOptions() Options {
 
 func TestClaudeRestrictedLaunchContractAddsFlag(t *testing.T) {
 	options := claudeRestrictedOptions()
-	resolved, err := options.buildResolvedOptions(true)
+	resolved, serializedMCP, err := options.resolveForLaunch(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := countArg(buildProcessTransportArgs(resolved), "--restricted"); got != 1 {
-		t.Fatalf("Claude args contain --restricted %d times, want once: %v", got, buildProcessTransportArgs(resolved))
+	if got := countArg(buildProcessTransportArgs(resolved, serializedMCP), "--restricted"); got != 1 {
+		t.Fatalf("Claude args contain --restricted %d times, want once: %v", got, buildProcessTransportArgs(resolved, serializedMCP))
 	}
 	if _, leaked := sandboxSettingsMap(resolved.Sandbox)["requireClaudeRestricted"]; leaked {
 		t.Fatal("typed host requirement leaked into Claude ordinary settings")
@@ -443,11 +443,11 @@ func TestClaudeRestrictedCapabilityIsTypedAndRuntimeScoped(t *testing.T) {
 	if fullCore.supports(CapabilityClaudeRestricted) {
 		t.Fatal("Full Access unexpectedly claimed Claude restricted capability")
 	}
-	resolved, err := fullAccess.buildResolvedOptions(true)
+	resolved, serializedMCP, err := fullAccess.resolveForLaunch(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if countArg(buildProcessTransportArgs(resolved), "--restricted") != 0 {
+	if countArg(buildProcessTransportArgs(resolved, serializedMCP), "--restricted") != 0 {
 		t.Fatal("Full Access unexpectedly received --restricted")
 	}
 	if config := fullAccess.processConfig(); config.RequireClaudeRestricted {

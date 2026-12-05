@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -74,7 +75,7 @@ func restartReasonForReconfigure(currentOptions Options, nextOptions Options) (R
 		!reflect.DeepEqual(currentOptions.TraceContext, nextOptions.TraceContext) {
 		return RestartReasonProcessEnvChanged, true
 	}
-	if !stringMapsEqual(currentOptions.Env, nextOptions.Env) && normalizedRuntimeKind(nextOptions.Runtime.Kind) != RuntimeNXS {
+	if !maps.Equal(currentOptions.Env, nextOptions.Env) && normalizedRuntimeKind(nextOptions.Runtime.Kind) != RuntimeNXS {
 		return RestartReasonProcessEnvChanged, true
 	}
 	if !reflect.DeepEqual(currentOptions.Tools.Allow, nextOptions.Tools.Allow) ||
@@ -94,7 +95,7 @@ func (c *sessionCore) applyRuntimeReconfigure(
 	currentOptions Options,
 	nextOptions Options,
 ) error {
-	if !stringMapsEqual(currentOptions.Env, nextOptions.Env) {
+	if !maps.Equal(currentOptions.Env, nextOptions.Env) {
 		if err := c.updateEnvironment(ctx, environmentDelta(currentOptions.Env, nextOptions.Env)); err != nil {
 			return err
 		}
@@ -155,19 +156,6 @@ func (c *sessionCore) reconfigureMCPServers(ctx context.Context, current, next O
 	}
 	_, err = c.setMCPServers(ctx, next.resolvedMCPServers())
 	return err
-}
-
-func stringMapsEqual(left map[string]string, right map[string]string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for key, leftValue := range left {
-		rightValue, ok := right[key]
-		if !ok || rightValue != leftValue {
-			return false
-		}
-	}
-	return true
 }
 
 func isMCPSetServersUnsupported(err error) bool {

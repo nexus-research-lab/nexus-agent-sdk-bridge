@@ -55,19 +55,19 @@ type OptionsFingerprint struct {
 
 // RuntimeLaunchSnapshot 返回脱敏后的真实启动配置快照。
 func (o Options) RuntimeLaunchSnapshot() (RuntimeLaunchSnapshot, error) {
-	resolved, err := o.resolveOptions()
+	normalized, serializedMCP, err := o.resolveForLaunch(true)
 	if err != nil {
 		return RuntimeLaunchSnapshot{}, err
 	}
-	fingerprint := fingerprintResolvedOptions(resolved)
-	if resolved.DirectConnect != nil {
-		return directConnectLaunchSnapshot(resolved, fingerprint)
+	fingerprint := fingerprintOptions(normalized, serializedMCP)
+	if normalized.DirectConnect != nil {
+		return directConnectLaunchSnapshot(normalized, fingerprint)
 	}
-	config := buildProcessTransportConfig(resolved)
-	explicitEnvKeys, _ := partitionSortedStringMapKeys(resolved.Env)
+	config := buildProcessTransportConfig(normalized, serializedMCP)
+	explicitEnvKeys, _ := partitionSortedStringMapKeys(normalized.Env)
 	envKeys, emptyEnvKeys := partitionSortedStringMapKeys(config.Env)
 	return RuntimeLaunchSnapshot{
-		RuntimeKind:        resolved.RuntimeKind,
+		RuntimeKind:        normalized.Runtime.Kind,
 		Transport:          "process",
 		CommandPath:        config.CommandPath,
 		Args:               transport.RedactDiagnosticArgs(config.Args),
@@ -88,18 +88,18 @@ func (o Options) RuntimeLaunchSnapshot() (RuntimeLaunchSnapshot, error) {
 
 // OptionsFingerprint 返回脱敏后的配置指纹。
 func (o Options) OptionsFingerprint() (OptionsFingerprint, error) {
-	resolved, err := o.resolveOptions()
+	normalized, serializedMCP, err := o.resolveForLaunch(true)
 	if err != nil {
 		return OptionsFingerprint{}, err
 	}
-	return fingerprintResolvedOptions(resolved), nil
+	return fingerprintOptions(normalized, serializedMCP), nil
 }
 
 func directConnectLaunchSnapshot(
-	resolved resolvedOptions,
+	o Options,
 	fingerprint OptionsFingerprint,
 ) (RuntimeLaunchSnapshot, error) {
-	config, err := buildDirectConnectTransportConfig(resolved)
+	config, err := buildDirectConnectTransportConfig(o)
 	if err != nil {
 		return RuntimeLaunchSnapshot{}, err
 	}
@@ -109,7 +109,7 @@ func directConnectLaunchSnapshot(
 		authTokenFingerprint = digestValue(config.AuthToken)
 	}
 	return RuntimeLaunchSnapshot{
-		RuntimeKind: resolved.RuntimeKind,
+		RuntimeKind: o.Runtime.Kind,
 		Transport:   "direct_connect",
 		CWD:         strings.TrimSpace(config.CWD),
 		DirectConnect: &DirectConnectLaunchSnapshot{
@@ -124,15 +124,15 @@ func directConnectLaunchSnapshot(
 	}, nil
 }
 
-func fingerprintResolvedOptions(o resolvedOptions) OptionsFingerprint {
+func fingerprintOptions(o Options, serializedMCP map[string]any) OptionsFingerprint {
 	processEnv := digestValue(map[string]any{
 		"env":             buildProcessTransportEnv(o),
 		"env_inheritance": string(o.EnvInheritance),
 		"unset_env":       buildProcessTransportUnsetEnv(o),
 	})
 	toolPolicy := digestValue(map[string]any{
-		"allowed_tools":    o.AllowedTools,
-		"disallowed_tools": o.DisallowedTools,
+		"allowed_tools":    o.Tools.Allow,
+		"disallowed_tools": o.Tools.Deny,
 	})
 	skillConfig := digestValue(map[string]any{
 		"skills":                 o.Skills,
@@ -140,16 +140,16 @@ func fingerprintResolvedOptions(o resolvedOptions) OptionsFingerprint {
 		"additional_directories": o.AdditionalDirectories,
 	})
 	sandboxContract := digestValue(sandboxContractFingerprintPayload(o.Sandbox))
-	mcpServers := digestValue(o.MCPSerialized)
+	mcpServers := digestValue(serializedMCP)
 	runtimeControls := digestValue(map[string]any{
-		"permission_mode":      string(o.PermissionMode),
+		"permission_mode":      string(o.Runtime.PermissionMode),
 		"model":                o.Model,
-		"max_thinking_tokens":  o.MaxThinkingTokens,
-		"effort":               o.Effort,
+		"max_thinking_tokens":  o.Runtime.MaxThinkingTokens,
+		"effort":               string(o.Runtime.Effort),
 		"mcp_servers_digest":   mcpServers,
-		"allow_skip_at_launch": o.AllowsDangerouslySkipPermissions(),
+		"allow_skip_at_launch": o.allowsDangerouslySkipPermissions(),
 	})
-	launch := digestValue(runtimeLaunchFingerprintPayload(o))
+	launch := digestValue(runtimeLaunchFingerprintPayload(o, serializedMCP))
 	restartSensitive := digestValue(map[string]any{
 		"process_env":      processEnv,
 		"tool_policy":      toolPolicy,
@@ -195,22 +195,22 @@ func sandboxContractFingerprintPayload(settings *SandboxSettings) map[string]any
 	return payload
 }
 
-func runtimeLaunchFingerprintPayload(o resolvedOptions) map[string]any {
+func runtimeLaunchFingerprintPayload(o Options, serializedMCP map[string]any) map[string]any {
 	payload := map[string]any{
-		"runtime_kind":           string(o.RuntimeKind),
-		"command_path":           o.CommandPath,
+		"runtime_kind":           string(o.Runtime.Kind),
+		"command_path":           o.CLIPath,
 		"executable":             o.Executable,
 		"executable_args":        o.ExecutableArgs,
 		"path_to_executable":     o.PathToExecutable,
 		"cwd":                    o.CWD,
 		"user":                   o.User,
-		"args":                   buildProcessTransportArgs(o),
+		"args":                   buildProcessTransportArgs(o, serializedMCP),
 		"env":                    buildProcessTransportEnv(o),
 		"env_inheritance":        string(o.EnvInheritance),
 		"unset_env":              buildProcessTransportUnsetEnv(o),
 		"runtime_config":         o.RuntimeConfig,
 		"direct_connect":         nil,
-		"enable_checkpointing":   o.EnableFileCheckpointing,
+		"enable_checkpointing":   o.Runtime.EnableFileCheckpointing,
 		"control_wire_dialect":   string(processControlWireDialect(o)),
 		"include_partial_events": o.IncludePartialMessages,
 	}
