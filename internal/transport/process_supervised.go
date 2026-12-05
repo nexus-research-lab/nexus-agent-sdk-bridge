@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/supervise"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/supervision"
@@ -56,10 +55,6 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 		return err
 	}
 	streams := p.Streams()
-	maxBuffer := m.config.MaxBufferSize
-	if maxBuffer <= 0 {
-		maxBuffer = defaultMaxBufferSize
-	}
 	m.stateMu.Lock()
 	if m.closing {
 		m.stateMu.Unlock()
@@ -67,7 +62,7 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 	}
 	m.stdin, m.stdout, m.stderr = streams.Stdin, streams.Stdout, streams.Stderr
 	m.reader = bufio.NewReaderSize(streams.Stdout, defaultReadBufferSize)
-	m.maxBufferSize = maxBuffer
+	m.maxBufferSize = effectiveMaxBufferSize(m.config.MaxBufferSize)
 	m.stateMu.Unlock()
 
 	m.stderrWG.Add(1)
@@ -76,18 +71,10 @@ func (m *ProcessManager) startSupervised(ctx context.Context, command processCom
 	go func() {
 		defer close(m.done)
 		exit, err := p.Wait(context.Background())
-		result := processWaitResult{status: supervisedExitError(exit), cleanup: supervisedWaitCleanupError(err)}
-		m.setWaitResult(result)
-		m.waitForStderrReader()
-		stderrTail := strings.TrimSpace(m.stderrTail.String())
-		attrs := map[string]any{"supervised": true, "launch_id": p.Intent().ID}
-		if err := result.diagnostic(stderrTail, nil); err != nil {
-			attrs["error"] = err.Error()
-		}
-		if stderrTail != "" {
-			attrs["stderr_tail"] = stderrTail
-		}
-		m.emitDiagnostic("process_exit", attrs)
+		m.finishProcessExit(
+			processWaitResult{status: supervisedExitError(exit), cleanup: supervisedWaitCleanupError(err)},
+			map[string]any{"supervised": true, "launch_id": p.Intent().ID},
+		)
 	}()
 	return nil
 }

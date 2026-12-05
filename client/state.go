@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -23,24 +24,7 @@ type sessionLifecycle struct {
 	lastErrorResult    string
 	initializeResponse initializeSnapshot
 
-	inputStreamMu     sync.RWMutex
-	inputStreamActive bool
-}
-
-func (l *sessionLifecycle) lockConnection() {
-	l.connectedMu.Lock()
-}
-
-func (l *sessionLifecycle) unlockConnection() {
-	l.connectedMu.Unlock()
-}
-
-func (l *sessionLifecycle) connectedLocked() bool {
-	return l.connected
-}
-
-func (l *sessionLifecycle) setConnectedLocked(connected bool) {
-	l.connected = connected
+	inputStreamActive atomic.Bool
 }
 
 func (l *sessionLifecycle) isConnected() bool {
@@ -56,7 +40,7 @@ func (l *sessionLifecycle) setConnected(connected bool) {
 }
 
 func (l *sessionLifecycle) resetRuntimeState(sessionID string) {
-	l.setInputStreamActive(false)
+	l.inputStreamActive.Store(false)
 	l.stateMu.Lock()
 	l.sessionID = sessionID
 	l.readErr = nil
@@ -67,10 +51,10 @@ func (l *sessionLifecycle) resetRuntimeState(sessionID string) {
 
 func (l *sessionLifecycle) setReadError(err error) {
 	l.stateMu.Lock()
-	defer l.stateMu.Unlock()
 	if l.readErr == nil {
 		l.readErr = err
 	}
+	l.stateMu.Unlock()
 }
 
 func (l *sessionLifecycle) readError() error {
@@ -111,11 +95,8 @@ func (l *sessionLifecycle) sessionIDValue() string {
 	return l.sessionID
 }
 
-func (l *sessionLifecycle) currentSessionID(defaultSessionID string, optionSessionID string, resumeSessionID string) string {
-	l.stateMu.RLock()
-	sessionID := l.sessionID
-	l.stateMu.RUnlock()
-	if sessionID != "" {
+func (l *sessionLifecycle) currentSessionID(defaultSessionID, optionSessionID, resumeSessionID string) string {
+	if sessionID := l.sessionIDValue(); sessionID != "" {
 		return sessionID
 	}
 	if optionSessionID != "" {
@@ -137,18 +118,6 @@ func (l *sessionLifecycle) initializeResponseValue() initializeSnapshot {
 	l.stateMu.RLock()
 	defer l.stateMu.RUnlock()
 	return l.initializeResponse
-}
-
-func (l *sessionLifecycle) setInputStreamActive(active bool) {
-	l.inputStreamMu.Lock()
-	l.inputStreamActive = active
-	l.inputStreamMu.Unlock()
-}
-
-func (l *sessionLifecycle) inputStreamActiveValue() bool {
-	l.inputStreamMu.RLock()
-	defer l.inputStreamMu.RUnlock()
-	return l.inputStreamActive
 }
 
 // sessionStreams 归属单次连接代次；重连时分配新实例，避免就地覆盖运行中的通道与 sync.Once。
@@ -497,29 +466,23 @@ func newRegistry[T any]() *registry[T] {
 
 func (r *registry[T]) replace(values map[string]T) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.values = make(map[string]T, len(values))
-	for name, value := range values {
-		r.values[name] = value
+	if values == nil {
+		r.values = map[string]T{}
+	} else {
+		r.values = maps.Clone(values)
 	}
+	r.mu.Unlock()
 }
 
 func (r *registry[T]) snapshot() map[string]T {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	result := make(map[string]T, len(r.values))
-	for name, value := range r.values {
-		result[name] = value
-	}
-	return result
+	return maps.Clone(r.values)
 }
 
 func (r *registry[T]) get(name string) (T, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	value, ok := r.values[name]
 	return value, ok
 }
@@ -533,7 +496,6 @@ func (r *registry[T]) set(name string, value T) {
 func (r *registry[T]) pop(name string) (T, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
 	value, ok := r.values[name]
 	if ok {
 		delete(r.values, name)
@@ -541,20 +503,15 @@ func (r *registry[T]) pop(name string) (T, bool) {
 	return value, ok
 }
 
-func (r *registry[T]) reset() {
-	r.replace(nil)
-}
+func (r *registry[T]) reset() { r.replace(nil) }
 
 type hookCallbackRegistry struct {
+	registry[hook.Callback]
 	counter atomic.Uint64
-	mu      sync.RWMutex
-	values  map[string]hook.Callback
 }
 
 func newHookCallbackRegistry() *hookCallbackRegistry {
-	return &hookCallbackRegistry{
-		values: map[string]hook.Callback{},
-	}
+	return &hookCallbackRegistry{registry: registry[hook.Callback]{values: map[string]hook.Callback{}}}
 }
 
 func (h *hookCallbackRegistry) register(callback hook.Callback) string {
@@ -562,24 +519,8 @@ func (h *hookCallbackRegistry) register(callback hook.Callback) string {
 		return ""
 	}
 	callbackID := fmt.Sprintf("hook_%d", h.counter.Add(1))
-	h.mu.Lock()
-	h.values[callbackID] = callback
-	h.mu.Unlock()
+	h.set(callbackID, callback)
 	return callbackID
-}
-
-func (h *hookCallbackRegistry) get(callbackID string) (hook.Callback, bool) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	callback, ok := h.values[callbackID]
-	return callback, ok
-}
-
-func (h *hookCallbackRegistry) reset() {
-	h.mu.Lock()
-	h.values = map[string]hook.Callback{}
-	h.mu.Unlock()
 }
 
 // Capability 表示当前会话后端公开的运行时能力。
@@ -678,6 +619,7 @@ func (s *Session) Supports(capability Capability) bool {
 func (c *sessionCore) supports(capability Capability) bool {
 	opts := c.optionsSnapshot()
 	kind := normalizedRuntimeKind(opts.Runtime.Kind)
+	caps := c.lifecycle.initializeResponseValue().ProtocolCapabilities
 	switch capability {
 	case CapabilitySendOptions,
 		CapabilityInternalContext,
@@ -688,9 +630,7 @@ func (c *sessionCore) supports(capability Capability) bool {
 		CapabilityRuntimeLifecycle,
 		CapabilitySessionFork:
 		return true
-	case CapabilitySendTaskMessage, CapabilityAutoDream:
-		return kind == RuntimeNXS
-	case CapabilityUpdateEnvironment:
+	case CapabilitySendTaskMessage, CapabilityAutoDream, CapabilityUpdateEnvironment:
 		return kind == RuntimeNXS
 	case CapabilityClaudeRestricted:
 		return kind == RuntimeClaude && claudeRestrictedRequired(opts)
@@ -698,31 +638,22 @@ func (c *sessionCore) supports(capability Capability) bool {
 		return kind == RuntimeClaude && claudeNativeSandboxRequired(opts)
 	case CapabilityAutoReview:
 		// Claude 使用原生控制确认模式；nxs 使用扩展协议协商。此能力不代表账号或模型可用性。
-		return kind == RuntimeClaude || slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, autoReviewProtocolCapability)
+		return kind == RuntimeClaude || slices.Contains(caps, autoReviewProtocolCapability)
 	case CapabilityHookResponseAck:
-		return slices.Contains(
-			c.lifecycle.initializeResponseValue().ProtocolCapabilities,
-			hookResponseAckProtocolCapability,
-		)
+		return slices.Contains(caps, hookResponseAckProtocolCapability)
 	case CapabilitySubagentControl:
-		return slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, subagentControlProtocolCapability)
+		return slices.Contains(caps, subagentControlProtocolCapability)
 	case CapabilityMessageExecutionPolicy:
-		return slices.Contains(
-			c.lifecycle.initializeResponseValue().ProtocolCapabilities,
-			messageExecutionPolicyProtocolCapability,
-		)
+		return slices.Contains(caps, messageExecutionPolicyProtocolCapability)
 	case CapabilityRunningInput:
-		return slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runningInputProtocolCapability)
+		return slices.Contains(caps, runningInputProtocolCapability)
 	case CapabilityRuntimeConfig:
-		return kind == RuntimeNXS &&
-			slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, runtimeConfigProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(caps, runtimeConfigProtocolCapability)
 	case CapabilityBaseSystemPrompt:
-		return kind == RuntimeNXS &&
-			slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, baseSystemPromptProtocolCapability)
+		return kind == RuntimeNXS && slices.Contains(caps, baseSystemPromptProtocolCapability)
 	default:
 		if protocolCapability, ok := nxsSandboxProtocolCapability(capability); ok {
-			return kind == RuntimeNXS &&
-				slices.Contains(c.lifecycle.initializeResponseValue().ProtocolCapabilities, protocolCapability)
+			return kind == RuntimeNXS && slices.Contains(caps, protocolCapability)
 		}
 		return false
 	}

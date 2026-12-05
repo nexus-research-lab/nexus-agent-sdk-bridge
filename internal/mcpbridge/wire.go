@@ -88,30 +88,6 @@ func MarshalConfig(servers map[string]mcp.ServerConfig) ([]byte, map[string]mcp.
 	return data, sdkServers, nil
 }
 
-// CloneServerConfigs 返回 MCP server 配置 map 的浅拷贝。
-func CloneServerConfigs(input map[string]mcp.ServerConfig) map[string]mcp.ServerConfig {
-	if len(input) == 0 {
-		return nil
-	}
-	result := make(map[string]mcp.ServerConfig, len(input))
-	for key, value := range input {
-		result[key] = value
-	}
-	return result
-}
-
-// CloneSDKServers 返回 SDK MCP server map 的浅拷贝。
-func CloneSDKServers(input map[string]mcp.SDKMCPServer) map[string]mcp.SDKMCPServer {
-	if len(input) == 0 {
-		return nil
-	}
-	result := make(map[string]mcp.SDKMCPServer, len(input))
-	for key, value := range input {
-		result[key] = value
-	}
-	return result
-}
-
 func serializeServer(alias string, config mcp.ServerConfig) (map[string]any, mcp.SDKMCPServer, error) {
 	switch typed := config.(type) {
 	case mcp.StdioServerConfig:
@@ -216,26 +192,33 @@ func serializeOAuthConfig(alias string, config mcp.OAuthConfig) (map[string]any,
 
 // DecodeStatusResponse 解析 MCP 状态控制响应。
 func DecodeStatusResponse(payload map[string]any) mcp.StatusResponse {
-	items := jsonvalue.SliceValue(payload["mcpServers"])
+	items := jsonvalue.MapSliceValue(payload["mcpServers"])
 	servers := make([]mcp.ServerStatus, 0, len(items))
-	for _, item := range items {
-		server := jsonvalue.MapValue(item)
-		if len(server) == 0 {
-			continue
+	for _, server := range items {
+		decoded := jsonvalue.DecodeMapInto[mcp.ServerStatus](server)
+		decoded.Config = jsonvalue.MapValue(server["config"])
+		if len(jsonvalue.MapValue(server["serverInfo"])) == 0 {
+			decoded.ServerInfo = nil
 		}
-
-		servers = append(servers, mcp.ServerStatus{
-			Name:       jsonvalue.StringValue(server["name"]),
-			Status:     jsonvalue.StringValue(server["status"]),
-			ServerInfo: decodeServerInfo(server["serverInfo"]),
-			Error:      jsonvalue.StringValue(server["error"]),
-			Config:     jsonvalue.MapValue(server["config"]),
-			Scope:      jsonvalue.StringValue(server["scope"]),
-			Tools:      decodeTools(server["tools"]),
-			Raw:        server,
-		})
+		rawTools := jsonvalue.MapSliceValue(server["tools"])
+		tools := make([]mcp.ToolInfo, 0, len(rawTools))
+		for _, toolRaw := range rawTools {
+			tool := jsonvalue.DecodeMapInto[mcp.ToolInfo](toolRaw)
+			tool.InputSchema = jsonvalue.MapValue(toolRaw["inputSchema"])
+			tool.Meta = jsonvalue.MapValue(toolRaw["_meta"])
+			if len(jsonvalue.MapValue(toolRaw["annotations"])) == 0 {
+				tool.Annotations = nil
+			} else if tool.Annotations != nil {
+				tool.Annotations.ReadOnlyHint = tool.Annotations.ReadOnlyHint || tool.Annotations.ReadOnly
+				tool.Annotations.DestructiveHint = tool.Annotations.DestructiveHint || tool.Annotations.Destructive
+				tool.Annotations.OpenWorldHint = tool.Annotations.OpenWorldHint || tool.Annotations.OpenWorld
+			}
+			tools = append(tools, tool)
+		}
+		decoded.Tools = tools
+		decoded.Raw = server
+		servers = append(servers, decoded)
 	}
-
 	return mcp.StatusResponse{
 		MCPServers: servers,
 		Raw:        payload,
@@ -246,70 +229,14 @@ func DecodeStatusResponse(payload map[string]any) mcp.StatusResponse {
 func DecodeSetServersResult(payload map[string]any) mcp.SetServersResult {
 	errorsResult := map[string]string{}
 	for key, value := range jsonvalue.MapValue(payload["errors"]) {
-		text := jsonvalue.StringValue(value)
-		if text == "" {
-			continue
+		if text := jsonvalue.StringValue(value); text != "" {
+			errorsResult[key] = text
 		}
-		errorsResult[key] = text
 	}
-
 	return mcp.SetServersResult{
 		Added:   jsonvalue.StringSliceValue(payload["added"]),
 		Removed: jsonvalue.StringSliceValue(payload["removed"]),
 		Errors:  errorsResult,
 		Raw:     payload,
-	}
-}
-
-func decodeServerInfo(raw any) *mcp.ServerInfo {
-	info := jsonvalue.MapValue(raw)
-	if len(info) == 0 {
-		return nil
-	}
-	return &mcp.ServerInfo{
-		Name:    jsonvalue.StringValue(info["name"]),
-		Version: jsonvalue.StringValue(info["version"]),
-	}
-}
-
-func decodeTools(raw any) []mcp.ToolInfo {
-	items := jsonvalue.SliceValue(raw)
-	tools := make([]mcp.ToolInfo, 0, len(items))
-	for _, item := range items {
-		tool := jsonvalue.MapValue(item)
-		if len(tool) == 0 {
-			continue
-		}
-		tools = append(tools, mcp.ToolInfo{
-			Name:        jsonvalue.StringValue(tool["name"]),
-			Description: jsonvalue.StringValue(tool["description"]),
-			InputSchema: jsonvalue.MapValue(tool["inputSchema"]),
-			Meta:        jsonvalue.MapValue(tool["_meta"]),
-			Annotations: decodeToolAnnotations(tool["annotations"]),
-		})
-	}
-	return tools
-}
-
-func decodeToolAnnotations(raw any) *mcp.ToolStatusAnnotations {
-	data := jsonvalue.MapValue(raw)
-	if len(data) == 0 {
-		return nil
-	}
-	readOnlyHint := jsonvalue.BoolValue(data["readOnlyHint"])
-	readOnly := jsonvalue.BoolValue(data["readOnly"])
-	destructiveHint := jsonvalue.BoolValue(data["destructiveHint"])
-	destructive := jsonvalue.BoolValue(data["destructive"])
-	openWorldHint := jsonvalue.BoolValue(data["openWorldHint"])
-	openWorld := jsonvalue.BoolValue(data["openWorld"])
-
-	return &mcp.ToolStatusAnnotations{
-		ReadOnlyHint:    readOnlyHint || readOnly,
-		DestructiveHint: destructiveHint || destructive,
-		IdempotentHint:  jsonvalue.BoolValue(data["idempotentHint"]),
-		OpenWorldHint:   openWorldHint || openWorld,
-		ReadOnly:        readOnly,
-		Destructive:     destructive,
-		OpenWorld:       openWorld,
 	}
 }

@@ -17,6 +17,16 @@ import (
 
 const defaultInterruptControlTimeout = 5 * time.Second
 
+// callControl 使用会话默认初始化超时发送控制请求，连接状态检查统一在 sendControlRequest 内完成。
+func (c *sessionCore) callControl(ctx context.Context, request protocol.ControlRequest) (map[string]any, error) {
+	return c.sendControlRequest(ctx, request, c.optionsSnapshot().Runtime.InitializeTimeout)
+}
+
+func (c *sessionCore) callControlVoid(ctx context.Context, request protocol.ControlRequest) error {
+	_, err := c.callControl(ctx, request)
+	return err
+}
+
 func (c *sessionCore) interrupt(ctx context.Context) error {
 	return c.interruptWithReason(ctx, "")
 }
@@ -25,7 +35,6 @@ func (c *sessionCore) interruptWithReason(ctx context.Context, reason string) er
 	if !c.isConnected() {
 		return ErrNotConnected
 	}
-
 	activeTransport := c.currentTransport()
 	if activeTransport == nil {
 		return ErrNotConnected
@@ -46,10 +55,7 @@ func (c *sessionCore) interruptWithReason(ctx context.Context, reason string) er
 func (c *sessionCore) sendInterruptControlRequest(ctx context.Context, reason string) error {
 	_, err := c.sendControlRequest(
 		ctx,
-		protocol.ControlRequest{
-			Subtype: "interrupt",
-			Reason:  strings.TrimSpace(reason),
-		},
+		protocol.ControlRequest{Subtype: "interrupt", Reason: strings.TrimSpace(reason)},
 		interruptControlTimeout(c.optionsSnapshot().Runtime.InitializeTimeout),
 	)
 	return err
@@ -62,7 +68,15 @@ func interruptControlTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-// setPermissionMode 修改权限模式。
+// SetPermissionMode 修改权限模式。
+func (c *SessionControl) SetPermissionMode(ctx context.Context, mode permission.Mode) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.setPermissionMode(ctx, mode)
+}
+
 func (c *sessionCore) setPermissionMode(ctx context.Context, mode permission.Mode) error {
 	if !c.isConnected() {
 		return ErrNotConnected
@@ -78,14 +92,10 @@ func (c *sessionCore) setPermissionMode(ctx context.Context, mode permission.Mod
 		}
 	}
 
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "set_permission_mode",
-			Mode:    normalizedMode,
-		},
-		opts.Runtime.InitializeTimeout,
-	)
+	response, err := c.sendControlRequest(ctx, protocol.ControlRequest{
+		Subtype: "set_permission_mode",
+		Mode:    normalizedMode,
+	}, opts.Runtime.InitializeTimeout)
 	if err != nil {
 		return err
 	}
@@ -102,53 +112,57 @@ func (c *sessionCore) setPermissionMode(ctx context.Context, mode permission.Mod
 	return nil
 }
 
-// setModel 修改后续会话轮次的模型。
+func normalizePermissionMode(mode permission.Mode) permission.Mode {
+	if mode == "" {
+		return permission.ModeDefault
+	}
+	return mode
+}
+
+// SetModel 修改当前模型。
+func (c *SessionControl) SetModel(ctx context.Context, model string) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.setModel(ctx, model)
+}
+
 func (c *sessionCore) setModel(ctx context.Context, model string) error {
-	if !c.isConnected() {
-		return ErrNotConnected
+	if err := c.callControlVoid(ctx, protocol.ControlRequest{Subtype: "set_model", Model: model}); err != nil {
+		return err
 	}
-
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "set_model",
-			Model:   model,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	if err == nil {
-		c.updateOptions(func(o *Options) {
-			o.Model = model
-		})
-	}
-	return err
+	c.updateOptions(func(o *Options) { o.Model = model })
+	return nil
 }
 
-// setMaxThinkingTokens 修改扩展思考预算。
+// SetMaxThinkingTokens 修改最大思考 token。
+func (c *SessionControl) SetMaxThinkingTokens(ctx context.Context, maxThinkingTokens int) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.setMaxThinkingTokens(ctx, maxThinkingTokens)
+}
+
 func (c *sessionCore) setMaxThinkingTokens(ctx context.Context, maxThinkingTokens int) error {
-	if !c.isConnected() {
-		return ErrNotConnected
-	}
-
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:           "set_max_thinking_tokens",
-			MaxThinkingTokens: pointerTo(maxThinkingTokens),
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	err := c.callControlVoid(ctx, protocol.ControlRequest{
+		Subtype:           "set_max_thinking_tokens",
+		MaxThinkingTokens: pointerTo(maxThinkingTokens),
+	})
 	if err == nil {
-		c.updateOptions(func(o *Options) {
-			o.Runtime.MaxThinkingTokens = maxThinkingTokens
-		})
+		c.updateOptions(func(o *Options) { o.Runtime.MaxThinkingTokens = maxThinkingTokens })
 	}
 	return err
 }
 
-// setEffort 修改会话级推理强度，下一次模型请求生效；空串回到模型默认值。
-func (c *sessionCore) setEffort(ctx context.Context, effort EffortLevel) error {
-	if !c.isConnected() {
+// SetEffort 修改会话级推理强度；空串回到模型默认值。
+func (c *SessionControl) SetEffort(ctx context.Context, effort EffortLevel) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	if !core.isConnected() {
 		return ErrNotConnected
 	}
 	level, err := ParseEffortLevel(string(effort))
@@ -156,42 +170,40 @@ func (c *sessionCore) setEffort(ctx context.Context, effort EffortLevel) error {
 		return err
 	}
 	value := string(level)
-	_, err = c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "set_effort",
-			Effort:  &value,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	if err == nil {
-		c.updateOptions(func(o *Options) {
-			o.Runtime.Effort = level
-		})
+	if err := core.callControlVoid(ctx, protocol.ControlRequest{Subtype: "set_effort", Effort: &value}); err != nil {
+		return err
 	}
-	return err
+	core.updateOptions(func(o *Options) { o.Runtime.Effort = level })
+	return nil
+}
+
+// UpdateEnvironment 热更新 nxs 的运行环境，并让后续轮次立即使用新配置。
+func (c *SessionControl) UpdateEnvironment(ctx context.Context, env map[string]string) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.updateEnvironment(ctx, env)
 }
 
 func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[string]string) error {
 	if !c.isConnected() {
 		return ErrNotConnected
 	}
-	opts := c.optionsSnapshot()
 	if !c.supports(CapabilityUpdateEnvironment) {
 		return ErrUnsupportedCapability
 	}
 	if len(environment) == 0 {
 		return nil
 	}
-	_, err := c.sendControlRequest(ctx, protocol.ControlRequest{
+	if err := c.callControlVoid(ctx, protocol.ControlRequest{
 		Subtype:   "update_environment_variables",
-		Variables: cloneStringMap(environment),
-	}, opts.Runtime.InitializeTimeout)
-	if err != nil {
+		Variables: cloneMapOrNil(environment),
+	}); err != nil {
 		return err
 	}
 	c.updateOptions(func(o *Options) {
-		nextEnv := cloneStringMap(o.Env)
+		nextEnv := cloneMapOrNil(o.Env)
 		if nextEnv == nil {
 			nextEnv = map[string]string{}
 		}
@@ -207,138 +219,103 @@ func (c *sessionCore) updateEnvironment(ctx context.Context, environment map[str
 	return nil
 }
 
-// getContextUsage 获取当前上下文使用情况。
-func (c *sessionCore) getContextUsage(ctx context.Context) (ContextUsageResponse, error) {
-	if !c.isConnected() {
-		return ContextUsageResponse{}, ErrNotConnected
+// ContextUsage 获取当前上下文使用量。
+func (c *SessionControl) ContextUsage(ctx context.Context) (ContextUsageResponse, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return ContextUsageResponse{}, err
 	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "get_context_usage",
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	response, err := core.callControl(ctx, protocol.ControlRequest{Subtype: "get_context_usage"})
 	if err != nil {
 		return ContextUsageResponse{}, err
 	}
 	return decodeContextUsageResponse(response), nil
 }
 
-func normalizePermissionMode(mode permission.Mode) permission.Mode {
-	if mode == "" {
-		return permission.ModeDefault
+// RewindFiles 回滚指定用户消息造成的文件变更。
+func (c *SessionControl) RewindFiles(ctx context.Context, userMessageID string, dryRun bool) (RewindFilesResult, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return RewindFilesResult{}, err
 	}
-	return mode
-}
-
-// rewindFiles 将文件回滚到指定用户消息时刻。
-func (c *sessionCore) rewindFiles(ctx context.Context, userMessageID string, dryRun bool) (RewindFilesResult, error) {
-	if !c.isConnected() {
-		return RewindFilesResult{}, ErrNotConnected
-	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:       "rewind_files",
-			UserMessageID: userMessageID,
-			DryRun:        pointerTo(dryRun),
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	response, err := core.callControl(ctx, protocol.ControlRequest{
+		Subtype:       "rewind_files",
+		UserMessageID: userMessageID,
+		DryRun:        pointerTo(dryRun),
+	})
 	if err != nil {
 		return RewindFilesResult{}, err
 	}
 	return decodeRewindFilesResult(response), nil
 }
 
+// RemoveMessages 删除当前会话中的指定消息 UUID，并同步 runtime transcript。
+func (c *SessionControl) RemoveMessages(ctx context.Context, uuids []string) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.removeMessages(ctx, uuids)
+}
+
 func (c *sessionCore) removeMessages(ctx context.Context, uuids []string) error {
 	if !c.isConnected() {
 		return ErrNotConnected
 	}
-	normalizedUUIDs := normalizeMessageUUIDs(uuids)
+	normalizedUUIDs := dedupTrimmedStrings(uuids, false)
 	if len(normalizedUUIDs) == 0 {
 		return errors.New("client: message uuid is required")
 	}
-
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:      "remove_messages",
-			MessageUUIDs: normalizedUUIDs,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	return err
+	return c.callControlVoid(ctx, protocol.ControlRequest{Subtype: "remove_messages", MessageUUIDs: normalizedUUIDs})
 }
 
-func normalizeMessageUUIDs(uuids []string) []string {
-	if len(uuids) == 0 {
-		return nil
+// StopTask 停止指定后台任务。
+func (c *SessionControl) StopTask(ctx context.Context, taskID string) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
 	}
-	result := make([]string, 0, len(uuids))
-	seen := make(map[string]struct{}, len(uuids))
-	for _, uuid := range uuids {
-		uuid = strings.TrimSpace(uuid)
-		if uuid == "" {
-			continue
-		}
-		if _, exists := seen[uuid]; exists {
-			continue
-		}
-		seen[uuid] = struct{}{}
-		result = append(result, uuid)
+	if !core.supports(CapabilityStopTask) {
+		return &UnsupportedCapabilityError{Capability: CapabilityStopTask}
 	}
-	return result
-}
-
-func (c *sessionCore) stopTask(ctx context.Context, taskID string) error {
-	if !c.isConnected() {
+	if !core.isConnected() {
 		return ErrNotConnected
 	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return errors.New("client: task id is required")
 	}
+	return core.callControlVoid(ctx, protocol.ControlRequest{Subtype: "stop_task", TaskID: taskID})
+}
 
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "stop_task",
-			TaskID:  taskID,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+// SendTaskMessage 向后台 subagent task 排队一条后续消息。
+func (c *SessionControl) SendTaskMessage(ctx context.Context, taskID string, message string, summary string) error {
+	_, err := c.SendTaskMessageWithState(ctx, taskID, message, summary)
 	return err
 }
 
-func (c *sessionCore) sendTaskMessage(ctx context.Context, taskID string, message string, summary string) (protocol.TaskRunState, error) {
-	if !c.isConnected() {
+// SendTaskMessageWithState 读取同一投递回执中的可选运行代次；旧 runtime 返回零值。
+func (c *SessionControl) SendTaskMessageWithState(ctx context.Context, taskID, message, summary string) (protocol.TaskRunState, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return protocol.TaskRunState{}, err
+	}
+	if !core.supports(CapabilitySendTaskMessage) {
+		return protocol.TaskRunState{}, &UnsupportedCapabilityError{Capability: CapabilitySendTaskMessage}
+	}
+	if !core.isConnected() {
 		return protocol.TaskRunState{}, ErrNotConnected
 	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return protocol.TaskRunState{}, errors.New("client: task id is required")
 	}
-	message = strings.TrimSpace(message)
-	if message == "" {
+	if message = strings.TrimSpace(message); message == "" {
 		return protocol.TaskRunState{}, errors.New("client: message is required")
 	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "send_task_message",
-			TaskID:  taskID,
-			Payload: map[string]any{
-				"message": message,
-				"summary": strings.TrimSpace(summary),
-			},
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	response, err := core.callControl(ctx, protocol.ControlRequest{
+		Subtype: "send_task_message",
+		TaskID:  taskID,
+		Payload: map[string]any{"message": message, "summary": strings.TrimSpace(summary)},
+	})
 	if err != nil {
 		return protocol.TaskRunState{}, err
 	}
@@ -346,120 +323,144 @@ func (c *sessionCore) sendTaskMessage(ctx context.Context, taskID string, messag
 	return protocol.TaskRunState{Generation: jsonvalue.IntValue(run["generation"]), Status: jsonvalue.StringValue(run["status"])}, nil
 }
 
-// tryAutoDream 请求 nxs 检查并在满足条件时执行一次记忆巩固。
-func (c *sessionCore) tryAutoDream(ctx context.Context) (AutoDreamResult, error) {
-	if !c.isConnected() {
-		return AutoDreamResult{}, ErrNotConnected
+// TryAutoDream 唤醒 nxs 的 AutoDream 检查，并等待跳过或完成结果。
+func (c *SessionControl) TryAutoDream(ctx context.Context) (AutoDreamResult, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return AutoDreamResult{}, err
 	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{Subtype: "run_auto_dream"},
-		0,
-	)
+	if !core.supports(CapabilityAutoDream) {
+		return AutoDreamResult{}, &UnsupportedCapabilityError{Capability: CapabilityAutoDream}
+	}
+	response, err := core.sendControlRequest(ctx, protocol.ControlRequest{Subtype: "run_auto_dream"}, 0)
 	if err != nil {
 		return AutoDreamResult{}, err
 	}
 	return decodeAutoDreamResult(response), nil
 }
 
-func (c *sessionCore) applyFlagSettings(ctx context.Context, settings map[string]any) error {
-	if !c.isConnected() {
-		return ErrNotConnected
+// ApplyFlagSettings 合并当前会话的运行时 flag settings。
+func (c *SessionControl) ApplyFlagSettings(ctx context.Context, settings map[string]any) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
 	}
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:  "apply_flag_settings",
-			Settings: jsonvalue.CloneMapPreserveTypedSlices(settings),
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	return err
+	return core.callControlVoid(ctx, protocol.ControlRequest{
+		Subtype:  "apply_flag_settings",
+		Settings: jsonvalue.CloneMapPreserveTypedSlices(settings),
+	})
 }
 
-func (c *sessionCore) getSettings(ctx context.Context) (SettingsResponse, error) {
-	if !c.isConnected() {
-		return SettingsResponse{}, ErrNotConnected
+// GetSettings 返回当前会话合并后的 runtime settings。
+func (c *SessionControl) GetSettings(ctx context.Context) (SettingsResponse, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return SettingsResponse{}, err
 	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "get_settings",
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	response, err := core.callControl(ctx, protocol.ControlRequest{Subtype: "get_settings"})
 	if err != nil {
 		return SettingsResponse{}, err
 	}
 	return decodeSettingsResponse(response), nil
 }
 
-func (c *sessionCore) initializationResult(ctx context.Context) (InitializationResult, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return InitializationResult{}, ErrNotConnected
+func (c *SessionControl) connectedInitSnapshot() (*sessionCore, initializeSnapshot, error) {
+	core, err := c.activeCore()
+	if err != nil {
+		return nil, initializeSnapshot{}, err
 	}
-	opts := c.optionsSnapshot()
-	result := cloneInitializationResult(c.lifecycle.initializeResponseValue())
-	raw := result.Raw
+	if !core.isConnected() {
+		return nil, initializeSnapshot{}, ErrNotConnected
+	}
+	return core, core.lifecycle.initializeResponseValue(), nil
+}
+
+func attachSessionMetadata(raw map[string]any, core *sessionCore) map[string]any {
 	if raw == nil {
 		raw = map[string]any{}
-		result.Raw = raw
 	}
-	raw["session_id"] = c.currentSessionID()
+	opts := core.optionsSnapshot()
+	raw["session_id"] = core.currentSessionID()
 	raw["cwd"] = opts.CWD
 	raw["model"] = opts.Model
+	return raw
+}
+
+// InitializationResult 返回当前会话初始化快照。
+func (c *SessionControl) InitializationResult(_ context.Context) (InitializationResult, error) {
+	core, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return InitializationResult{}, err
+	}
+	result := cloneInitializationResult(snapshot)
+	result.Raw = attachSessionMetadata(result.Raw, core)
 	return result, nil
 }
 
-func (c *sessionCore) supportedCommands(ctx context.Context) ([]SlashCommand, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return nil, ErrNotConnected
+// SupportedCommands 返回 runtime 初始化时声明可由普通用户消息派发的 slash command。
+func (c *SessionControl) SupportedCommands(_ context.Context) ([]SlashCommand, error) {
+	_, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return nil, err
 	}
-	return cloneSlashCommands(c.lifecycle.initializeResponseValue().Commands), nil
+	return cloneSlashCommands(snapshot.Commands), nil
 }
 
-func (c *sessionCore) supportedModels(ctx context.Context) ([]ModelInfo, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return nil, ErrNotConnected
+// SupportedModels 返回当前会话可选模型。
+func (c *SessionControl) SupportedModels(_ context.Context) ([]ModelInfo, error) {
+	_, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return nil, err
 	}
-	return cloneModelInfos(c.lifecycle.initializeResponseValue().Models), nil
+	return cloneModelInfos(snapshot.Models), nil
 }
 
-func (c *sessionCore) supportedAgents(ctx context.Context) ([]AgentInfo, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return nil, ErrNotConnected
+// SupportedAgents 返回当前会话可用 agent。
+func (c *SessionControl) SupportedAgents(_ context.Context) ([]AgentInfo, error) {
+	_, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return nil, err
 	}
-	return cloneAgentInfos(c.lifecycle.initializeResponseValue().Agents), nil
+	return cloneAgentInfos(snapshot.Agents), nil
 }
 
-func (c *sessionCore) accountInfo(ctx context.Context) (AccountInfo, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return AccountInfo{}, ErrNotConnected
+// AccountInfo 返回当前会话账号快照。
+func (c *SessionControl) AccountInfo(_ context.Context) (AccountInfo, error) {
+	_, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return AccountInfo{}, err
 	}
-	return cloneAccountInfo(c.lifecycle.initializeResponseValue().Account), nil
+	return cloneAccountInfo(snapshot.Account), nil
 }
 
-func (c *sessionCore) serverInfo(ctx context.Context) (map[string]any, error) {
-	_ = ctx
-	if !c.isConnected() {
-		return nil, ErrNotConnected
+// ServerInfo 返回当前会话的 runtime 初始化快照。
+func (c *SessionControl) ServerInfo(_ context.Context) (map[string]any, error) {
+	core, snapshot, err := c.connectedInitSnapshot()
+	if err != nil {
+		return nil, err
 	}
-	opts := c.optionsSnapshot()
-	raw := jsonvalue.CloneMap(c.lifecycle.initializeResponseValue().Raw)
-	if raw == nil {
-		raw = map[string]any{}
+	return attachSessionMetadata(jsonvalue.CloneMapOrEmpty(snapshot.Raw), core), nil
+}
+
+// SetNextTurnContext 为下一条 user 消息绑定内部上下文。
+func (c *SessionControl) SetNextTurnContext(ctx context.Context, blocks []InternalContextBlock) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
 	}
-	raw["session_id"] = c.currentSessionID()
-	raw["cwd"] = opts.CWD
-	raw["model"] = opts.Model
-	return raw, nil
+	return core.setNextTurnContext(ctx, blocks)
+}
+
+// ClearNextTurnContext 清除尚未绑定到 user 消息的下一轮内部上下文。
+//
+// Slash command 等原子输入在发送前调用此方法，避免上一轮在设置上下文后中断时，
+// 遗留内容被拼入本轮用户文本。
+func (c *SessionControl) ClearNextTurnContext(ctx context.Context) error {
+	core, err := c.activeCore()
+	if err != nil {
+		return err
+	}
+	return core.clearNextTurnContext(ctx)
 }
 
 func (o Options) resolvedMCPServers() map[string]mcp.ServerConfig {
@@ -470,154 +471,114 @@ func (o Options) sdkMCPServerRegistry() map[string]mcp.SDKMCPServer {
 	return mcpbridge.SDKServerRegistry(o.MCP.Servers, o.MCP.SDKServers)
 }
 
-// getMCPStatus 获取 MCP 服务器状态。
-func (c *sessionCore) getMCPStatus(ctx context.Context) (mcp.StatusResponse, error) {
-	if !c.isConnected() {
-		return mcp.StatusResponse{}, ErrNotConnected
-	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "mcp_status",
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+// Status 获取 MCP 服务器状态。
+func (m *SessionMCP) Status(ctx context.Context) (mcp.StatusResponse, error) {
+	core, err := m.activeCore()
 	if err != nil {
 		return mcp.StatusResponse{}, err
 	}
-	decoded := mcpbridge.DecodeStatusResponse(response)
-	return decoded, nil
+	response, err := core.callControl(ctx, protocol.ControlRequest{Subtype: "mcp_status"})
+	if err != nil {
+		return mcp.StatusResponse{}, err
+	}
+	return mcpbridge.DecodeStatusResponse(response), nil
 }
 
-// setMCPServers 动态替换当前 SDK 管理的 MCP 服务集合。
+// SetServers 动态替换当前 SDK 管理的 MCP 服务集合。
+func (m *SessionMCP) SetServers(ctx context.Context, servers map[string]mcp.ServerConfig) (mcp.SetServersResult, error) {
+	core, err := m.activeCore()
+	if err != nil {
+		return mcp.SetServersResult{}, err
+	}
+	return core.setMCPServers(ctx, servers)
+}
+
 func (c *sessionCore) setMCPServers(ctx context.Context, servers map[string]mcp.ServerConfig) (mcp.SetServersResult, error) {
 	if !c.isConnected() {
 		return mcp.SetServersResult{}, ErrNotConnected
 	}
-
 	serializedServers, sdkServers, err := mcpbridge.SerializeServers(servers)
 	if err != nil {
 		return mcp.SetServersResult{}, err
 	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype: "mcp_set_servers",
-			Servers: serializedServers,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+	response, err := c.callControl(ctx, protocol.ControlRequest{Subtype: "mcp_set_servers", Servers: serializedServers})
 	if err != nil {
 		return mcp.SetServersResult{}, err
 	}
-
 	c.replaceSDKMCPServers(sdkServers)
-	decoded := mcpbridge.DecodeSetServersResult(response)
-	return decoded, nil
+	return mcpbridge.DecodeSetServersResult(response), nil
 }
 
-// mcpAuthenticate 为指定 MCP 服务启动认证流程。
-func (c *sessionCore) mcpAuthenticate(ctx context.Context, serverName string) (map[string]any, error) {
-	if !c.isConnected() {
-		return nil, ErrNotConnected
-	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:    "mcp_authenticate",
-			ServerName: serverName,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+// Authenticate 为指定 MCP 服务启动认证流程。
+func (m *SessionMCP) Authenticate(ctx context.Context, serverName string) (map[string]any, error) {
+	core, err := m.activeCore()
 	if err != nil {
 		return nil, err
 	}
-	return response, nil
+	return core.callControl(ctx, protocol.ControlRequest{Subtype: "mcp_authenticate", ServerName: serverName})
 }
 
-// mcpClearAuth 清除指定 MCP 服务的认证状态。
-func (c *sessionCore) mcpClearAuth(ctx context.Context, serverName string) (map[string]any, error) {
-	if !c.isConnected() {
-		return nil, ErrNotConnected
-	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:    "mcp_clear_auth",
-			ServerName: serverName,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+// ClearAuth 清除指定 MCP 服务的认证状态。
+func (m *SessionMCP) ClearAuth(ctx context.Context, serverName string) (map[string]any, error) {
+	core, err := m.activeCore()
 	if err != nil {
 		return nil, err
 	}
-	return response, nil
+	return core.callControl(ctx, protocol.ControlRequest{Subtype: "mcp_clear_auth", ServerName: serverName})
 }
 
-// submitMCPOAuthCallbackURL 提交 MCP OAuth 回调 URL。
-func (c *sessionCore) submitMCPOAuthCallbackURL(ctx context.Context, serverName string, callbackURL string) (map[string]any, error) {
-	if !c.isConnected() {
-		return nil, ErrNotConnected
-	}
-
-	response, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:     "mcp_oauth_callback_url",
-			ServerName:  serverName,
-			CallbackURL: callbackURL,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
+// SubmitOAuthCallbackURL 提交 MCP OAuth 回调 URL。
+func (m *SessionMCP) SubmitOAuthCallbackURL(ctx context.Context, serverName string, callbackURL string) (map[string]any, error) {
+	core, err := m.activeCore()
 	if err != nil {
 		return nil, err
 	}
-	return response, nil
+	return core.callControl(ctx, protocol.ControlRequest{
+		Subtype:     "mcp_oauth_callback_url",
+		ServerName:  serverName,
+		CallbackURL: callbackURL,
+	})
 }
 
-func (c *sessionCore) reconnectMCPServer(ctx context.Context, serverName string) error {
-	if !c.isConnected() {
-		return ErrNotConnected
+func (m *SessionMCP) connectedServerName(serverName string) (*sessionCore, string, error) {
+	core, err := m.activeCore()
+	if err != nil {
+		return nil, "", err
 	}
-	serverName = strings.TrimSpace(serverName)
-	if serverName == "" {
-		return errors.New("client: mcp server name is required")
+	if !core.isConnected() {
+		return nil, "", ErrNotConnected
 	}
-
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:    "mcp_reconnect",
-			ServerName: serverName,
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	return err
+	if serverName = strings.TrimSpace(serverName); serverName == "" {
+		return nil, "", errors.New("client: mcp server name is required")
+	}
+	return core, serverName, nil
 }
 
-func (c *sessionCore) setMCPServerEnabled(ctx context.Context, serverName string, enabled bool) error {
-	if !c.isConnected() {
-		return ErrNotConnected
+// Reconnect 重新连接指定 MCP 服务。
+func (m *SessionMCP) Reconnect(ctx context.Context, serverName string) error {
+	core, name, err := m.connectedServerName(serverName)
+	if err != nil {
+		return err
 	}
-	serverName = strings.TrimSpace(serverName)
-	if serverName == "" {
-		return errors.New("client: mcp server name is required")
-	}
+	return core.callControlVoid(ctx, protocol.ControlRequest{Subtype: "mcp_reconnect", ServerName: name})
+}
 
-	_, err := c.sendControlRequest(
-		ctx,
-		protocol.ControlRequest{
-			Subtype:    "mcp_toggle",
-			ServerName: serverName,
-			Enabled:    pointerTo(enabled),
-		},
-		c.optionsSnapshot().Runtime.InitializeTimeout,
-	)
-	return err
+// SetEnabled 启用或禁用指定 MCP 服务。
+func (m *SessionMCP) SetEnabled(ctx context.Context, serverName string, enabled bool) error {
+	core, name, err := m.connectedServerName(serverName)
+	if err != nil {
+		return err
+	}
+	return core.callControlVoid(ctx, protocol.ControlRequest{
+		Subtype:    "mcp_toggle",
+		ServerName: name,
+		Enabled:    pointerTo(enabled),
+	})
+}
+
+// Toggle 是 SetEnabled 的语义别名。
+func (m *SessionMCP) Toggle(ctx context.Context, serverName string, enabled bool) error {
+	return m.SetEnabled(ctx, serverName, enabled)
 }
 
 func (c *sessionCore) resolveMCPMessage(ctx context.Context, request map[string]any) (map[string]any, error) {
@@ -625,35 +586,23 @@ func (c *sessionCore) resolveMCPMessage(ctx context.Context, request map[string]
 	if serverName == "" {
 		return nil, errors.New("mcp server name is missing")
 	}
-
-	server, ok := c.sdkMCPServer(serverName)
+	server, ok := c.sdkMCPServers.get(serverName)
 	if !ok {
 		return nil, fmt.Errorf("sdk mcp server not found: %s", serverName)
 	}
-
 	message := jsonvalue.MapValue(request["message"])
 	if len(message) == 0 {
 		return nil, errors.New("mcp message is missing")
 	}
-
 	return server.HandleMessage(ctx, message)
 }
 
 func (c *sessionCore) replaceSDKMCPServers(servers map[string]mcp.SDKMCPServer) {
 	filtered := make(map[string]mcp.SDKMCPServer, len(servers))
 	for name, server := range servers {
-		if server == nil {
-			continue
+		if server != nil {
+			filtered[name] = server
 		}
-		filtered[name] = server
 	}
 	c.sdkMCPServers.replace(filtered)
-}
-
-func (c *sessionCore) currentSDKMCPServers() map[string]mcp.SDKMCPServer {
-	return c.sdkMCPServers.snapshot()
-}
-
-func (c *sessionCore) sdkMCPServer(name string) (mcp.SDKMCPServer, bool) {
-	return c.sdkMCPServers.get(name)
 }

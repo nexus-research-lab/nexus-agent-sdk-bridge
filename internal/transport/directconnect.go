@@ -104,13 +104,6 @@ func NewDirectConnectManager(config DirectConnectConfig) *DirectConnectManager {
 	}
 }
 
-func (m *DirectConnectManager) maxBufferSize() int {
-	if m.config.MaxBufferSize > 0 {
-		return m.config.MaxBufferSize
-	}
-	return defaultMaxBufferSize
-}
-
 // ParseDirectConnectURL 解析官方 TS SDK 使用的 direct-connect 地址格式。
 func ParseDirectConnectURL(raw string) (DirectConnectEndpoint, error) {
 	value := strings.TrimSpace(raw)
@@ -122,25 +115,10 @@ func ParseDirectConnectURL(raw string) (DirectConnectEndpoint, error) {
 			message: "unix socket connect (cc+unix://) is not supported by the SDK transport",
 		}
 	}
-	if strings.HasPrefix(value, "cc://") {
-		parsed, err := url.Parse("http://" + strings.TrimPrefix(value, "cc://"))
-		if err != nil {
-			return DirectConnectEndpoint{}, fmt.Errorf("direct-connect: parse url failed: %w", err)
-		}
-		if parsed.Host == "" {
-			return DirectConnectEndpoint{}, errors.New("direct-connect: host is empty")
-		}
-		host := normalizeDirectConnectHost(parsed.Host)
-		if host == "" {
-			return DirectConnectEndpoint{}, errors.New("direct-connect: host is empty")
-		}
-		return DirectConnectEndpoint{
-			ServerURL: (&url.URL{Scheme: "http", Host: host}).String(),
-			AuthToken: strings.TrimPrefix(parsed.Path, "/"),
-		}, nil
-	}
-
-	if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
+	isCC := strings.HasPrefix(value, "cc://")
+	if isCC {
+		value = "http://" + strings.TrimPrefix(value, "cc://")
+	} else if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
 		value = "http://" + value
 	}
 
@@ -148,17 +126,17 @@ func ParseDirectConnectURL(raw string) (DirectConnectEndpoint, error) {
 	if err != nil {
 		return DirectConnectEndpoint{}, fmt.Errorf("direct-connect: parse url failed: %w", err)
 	}
-	if parsed.Host == "" {
-		return DirectConnectEndpoint{}, errors.New("direct-connect: host is empty")
-	}
 	host := normalizeDirectConnectHost(parsed.Host)
-	if host == "" {
+	if parsed.Host == "" || host == "" {
 		return DirectConnectEndpoint{}, errors.New("direct-connect: host is empty")
 	}
-
-	return DirectConnectEndpoint{
+	endpoint := DirectConnectEndpoint{
 		ServerURL: (&url.URL{Scheme: parsed.Scheme, Host: host}).String(),
-	}, nil
+	}
+	if isCC {
+		endpoint.AuthToken = strings.TrimPrefix(parsed.Path, "/")
+	}
+	return endpoint, nil
 }
 
 func normalizeDirectConnectHost(host string) string {
@@ -249,7 +227,7 @@ func (m *DirectConnectManager) Start(ctx context.Context) error {
 		return startErr
 	}
 	// coder/websocket 默认只允许 32 KiB 帧；对齐 ProcessManager 的缓冲区上限（默认 1 MiB）。
-	conn.SetReadLimit(int64(m.maxBufferSize()))
+	conn.SetReadLimit(int64(effectiveMaxBufferSize(m.config.MaxBufferSize)))
 
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 
@@ -363,6 +341,17 @@ func (m *DirectConnectManager) Close() error {
 	return m.closeErr
 }
 
+func (m *DirectConnectManager) newSessionRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(m.config.ServerURL, "/")+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if m.config.AuthToken != "" {
+		request.Header.Set("Authorization", "Bearer "+m.config.AuthToken)
+	}
+	return request, nil
+}
+
 func (m *DirectConnectManager) createSession(ctx context.Context, httpClient *http.Client) (directConnectSessionResponse, error) {
 	payload := map[string]any{}
 	if m.config.CWD != "" {
@@ -383,19 +372,11 @@ func (m *DirectConnectManager) createSession(ctx context.Context, httpClient *ht
 		return directConnectSessionResponse{}, fmt.Errorf("direct-connect: marshal create session payload failed: %w", err)
 	}
 
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		strings.TrimRight(m.config.ServerURL, "/")+"/sessions",
-		bytes.NewReader(data),
-	)
+	request, err := m.newSessionRequest(ctx, http.MethodPost, "/sessions", bytes.NewReader(data))
 	if err != nil {
 		return directConnectSessionResponse{}, fmt.Errorf("direct-connect: build create session request failed: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if m.config.AuthToken != "" {
-		request.Header.Set("Authorization", "Bearer "+m.config.AuthToken)
-	}
 
 	response, err := httpClient.Do(request)
 	if err != nil {
@@ -451,17 +432,9 @@ func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 		httpClient = http.DefaultClient
 	}
 
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodDelete,
-		strings.TrimRight(m.config.ServerURL, "/")+"/sessions/"+url.PathEscape(sessionID),
-		nil,
-	)
+	request, err := m.newSessionRequest(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil)
 	if err != nil {
 		return fmt.Errorf("direct-connect: build delete session request failed: %w", err)
-	}
-	if m.config.AuthToken != "" {
-		request.Header.Set("Authorization", "Bearer "+m.config.AuthToken)
 	}
 
 	response, err := httpClient.Do(request)
@@ -477,15 +450,12 @@ func (m *DirectConnectManager) deleteSession(ctx context.Context) error {
 }
 
 func (m *DirectConnectManager) readLoop() {
-	contextValue := m.currentContext()
-	maxBuffer := m.maxBufferSize()
+	_, contextValue, _ := m.currentSocketState()
+	maxBuffer := effectiveMaxBufferSize(m.config.MaxBufferSize)
 
 	emitLine := func(line []byte) bool {
 		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			return true
-		}
-		if line[0] != '{' {
+		if len(line) == 0 || line[0] != '{' {
 			return true
 		}
 		payload, decodeErr := decodeJSONLine(line)
@@ -506,7 +476,7 @@ func (m *DirectConnectManager) readLoop() {
 
 	var partial []byte
 	for {
-		conn := m.currentConn()
+		conn, _, _ := m.currentSocketState()
 		if conn == nil {
 			m.finishAndCloseQueue(io.EOF)
 			return
@@ -553,18 +523,6 @@ func (m *DirectConnectManager) currentSocketState() (*websocket.Conn, context.Co
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()
 	return m.conn, m.lifecycleCtx, m.lifecycleCancel
-}
-
-func (m *DirectConnectManager) currentConn() *websocket.Conn {
-	m.stateMu.RLock()
-	defer m.stateMu.RUnlock()
-	return m.conn
-}
-
-func (m *DirectConnectManager) currentContext() context.Context {
-	m.stateMu.RLock()
-	defer m.stateMu.RUnlock()
-	return m.lifecycleCtx
 }
 
 func (m *DirectConnectManager) getWaitError() error {

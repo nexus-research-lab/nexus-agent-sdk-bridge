@@ -73,6 +73,12 @@ func configureProcessSession(command *exec.Cmd) {
 	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 }
 
+func commandCredentialSupported() bool { return false }
+
+func setCommandCredential(_ *exec.Cmd, _, _ uint32) error {
+	return errors.New("process: setting subprocess user is not supported on this platform")
+}
+
 // startedProcessSession 先建立后代边界，再恢复初始线程；任何失败由调用方终止挂起进程。
 func startedProcessSession(command *exec.Cmd) (processSession, error) {
 	if command == nil || command.Process == nil {

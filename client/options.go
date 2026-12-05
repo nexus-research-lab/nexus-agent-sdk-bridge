@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/agent"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/hook"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/jsonvalue"
-	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/internal/mcpbridge"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/permission"
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
@@ -53,12 +54,9 @@ type SandboxNetworkConfig struct {
 	MITMProxy               *SandboxMITMProxyConfig `json:"mitmProxy,omitempty"`
 }
 
-// MarshalJSON 保留 CC 的 network presence 语义：只要调用方创建了
-// SandboxNetworkConfig，对应的 allowed/denied 列表就会显式下发；空
-// allowedDomains 表示拒绝全部外部域名，而不是“没有配置网络限制”。
-func (n SandboxNetworkConfig) MarshalJSON() ([]byte, error) {
-	type networkAlias SandboxNetworkConfig
-	data, err := json.Marshal(networkAlias(n))
+// marshalWithPatch 先按结构体默认 JSON 序列化，再通过 patch 补齐 presence 字段后重新编码。
+func marshalWithPatch(raw any, patch func(map[string]any)) ([]byte, error) {
+	data, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +64,22 @@ func (n SandboxNetworkConfig) MarshalJSON() ([]byte, error) {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return nil, err
 	}
-	if _, ok := value["allowedDomains"]; !ok {
-		value["allowedDomains"] = []string{}
-	}
-	if _, ok := value["deniedDomains"]; !ok {
-		value["deniedDomains"] = []string{}
-	}
+	patch(value)
 	return json.Marshal(value)
+}
+
+// MarshalJSON 保留 CC 的 network presence 语义：只要调用方创建了
+// SandboxNetworkConfig，对应的 allowed/denied 列表就会显式下发；空
+// allowedDomains 表示拒绝全部外部域名，而不是“没有配置网络限制”。
+func (n SandboxNetworkConfig) MarshalJSON() ([]byte, error) {
+	type networkAlias SandboxNetworkConfig
+	return marshalWithPatch(networkAlias(n), func(value map[string]any) {
+		for _, key := range []string{"allowedDomains", "deniedDomains"} {
+			if _, ok := value[key]; !ok {
+				value[key] = []string{}
+			}
+		}
+	})
 }
 
 // SandboxMITMProxyConfig 描述按域名转发到宿主 MITM 代理的 Unix socket。
@@ -95,20 +102,13 @@ type SandboxFilesystemConfig struct {
 // 有意义的配置，不能被 omitempty 折叠掉。
 func (f SandboxFilesystemConfig) MarshalJSON() ([]byte, error) {
 	type filesystemAlias SandboxFilesystemConfig
-	data, err := json.Marshal(filesystemAlias(f))
-	if err != nil {
-		return nil, err
-	}
-	value := map[string]any{}
-	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, err
-	}
-	for _, key := range []string{"allowRead", "allowWrite", "denyRead", "denyWrite"} {
-		if _, ok := value[key]; !ok {
-			value[key] = []string{}
+	return marshalWithPatch(filesystemAlias(f), func(value map[string]any) {
+		for _, key := range []string{"allowRead", "allowWrite", "denyRead", "denyWrite"} {
+			if _, ok := value[key]; !ok {
+				value[key] = []string{}
+			}
 		}
-	}
-	return json.Marshal(value)
+	})
 }
 
 // SandboxRipgrepConfig 表示 sandbox 内 ripgrep 配置。
@@ -190,19 +190,12 @@ type SandboxSettings struct {
 // 字段合并，和 Claude Code 的 settings schema 一样不丢未知扩展项。
 func (s SandboxSettings) MarshalJSON() ([]byte, error) {
 	type settingsAlias SandboxSettings
-	data, err := json.Marshal(settingsAlias(s))
-	if err != nil {
-		return nil, err
-	}
-	value := map[string]any{}
-	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, err
-	}
-	if s.EnabledPlatforms != nil {
-		value["enabledPlatforms"] = append([]string{}, s.EnabledPlatforms...)
-	}
-	mergeSandboxExtra(value, s.Extra)
-	return json.Marshal(value)
+	return marshalWithPatch(settingsAlias(s), func(value map[string]any) {
+		if s.EnabledPlatforms != nil {
+			value["enabledPlatforms"] = slices.Clone(s.EnabledPlatforms)
+		}
+		mergeSandboxExtra(value, s.Extra)
+	})
 }
 
 // mergeSandboxExtra 只透传未知字段。已知 sandbox 字段由强类型结构负责，
@@ -545,11 +538,19 @@ func NewOptions() Options {
 	return Options{}
 }
 
-func cloneStringMap(input map[string]string) map[string]string {
+func clonePtr[T any](input *T) *T {
+	if input == nil {
+		return nil
+	}
+	copied := *input
+	return &copied
+}
+
+func cloneMapOrNil[M ~map[K]V, K comparable, V any](input M) M {
 	if len(input) == 0 {
 		return nil
 	}
-	return jsonvalue.CloneStringMap(input)
+	return maps.Clone(input)
 }
 
 func cloneAnyMap(input map[string]any) map[string]any {
@@ -570,31 +571,15 @@ func cloneAgentDefinitions(input map[string]agent.Definition) map[string]agent.D
 	return result
 }
 
-func cloneMCPServerConfigs(input map[string]mcp.ServerConfig) map[string]mcp.ServerConfig {
-	return mcpbridge.CloneServerConfigs(input)
-}
-
-func cloneSDKMCPServers(input map[string]mcp.SDKMCPServer) map[string]mcp.SDKMCPServer {
-	return mcpbridge.CloneSDKServers(input)
-}
-
 func cloneHooks(input map[hook.Event][]hook.Matcher) map[hook.Event][]hook.Matcher {
 	if len(input) == 0 {
 		return nil
 	}
 	result := make(map[hook.Event][]hook.Matcher, len(input))
 	for key, value := range input {
-		result[key] = append([]hook.Matcher(nil), value...)
+		result[key] = slices.Clone(value)
 	}
 	return result
-}
-
-func cloneThinkingConfig(input *ThinkingConfig) *ThinkingConfig {
-	if input == nil {
-		return nil
-	}
-	result := *input
-	return &result
 }
 
 func cloneOutputFormat(input *OutputFormat) *OutputFormat {
@@ -611,66 +596,58 @@ func cloneSandboxSettings(input *SandboxSettings) *SandboxSettings {
 		return nil
 	}
 	result := *input
-	if input.Resources != nil {
-		resources := *input.Resources
-		result.Resources = &resources
-	}
+	result.Resources = clonePtr(input.Resources)
 	if input.Network != nil {
 		network := *input.Network
-		network.AllowedDomains = append([]string(nil), input.Network.AllowedDomains...)
-		network.DeniedDomains = append([]string(nil), input.Network.DeniedDomains...)
-		network.AllowManagedDomainsOnly = cloneBoolPointer(input.Network.AllowManagedDomainsOnly)
-		network.AllowUnixSockets = append([]string(nil), input.Network.AllowUnixSockets...)
-		network.AllowAllUnixSockets = cloneBoolPointer(input.Network.AllowAllUnixSockets)
-		network.AllowLocalBinding = cloneBoolPointer(input.Network.AllowLocalBinding)
-		network.AllowMachLookup = append([]string(nil), input.Network.AllowMachLookup...)
-		network.HTTPProxyPort = cloneIntPointer(input.Network.HTTPProxyPort)
-		network.SOCKSProxyPort = cloneIntPointer(input.Network.SOCKSProxyPort)
+		network.AllowedDomains = slices.Clone(input.Network.AllowedDomains)
+		network.DeniedDomains = slices.Clone(input.Network.DeniedDomains)
+		network.AllowManagedDomainsOnly = clonePtr(input.Network.AllowManagedDomainsOnly)
+		network.AllowUnixSockets = slices.Clone(input.Network.AllowUnixSockets)
+		network.AllowAllUnixSockets = clonePtr(input.Network.AllowAllUnixSockets)
+		network.AllowLocalBinding = clonePtr(input.Network.AllowLocalBinding)
+		network.AllowMachLookup = slices.Clone(input.Network.AllowMachLookup)
+		network.HTTPProxyPort = clonePtr(input.Network.HTTPProxyPort)
+		network.SOCKSProxyPort = clonePtr(input.Network.SOCKSProxyPort)
 		if input.Network.MITMProxy != nil {
 			mitm := *input.Network.MITMProxy
-			mitm.Domains = append([]string(nil), input.Network.MITMProxy.Domains...)
+			mitm.Domains = slices.Clone(input.Network.MITMProxy.Domains)
 			network.MITMProxy = &mitm
 		}
 		result.Network = &network
 	}
 	if input.Filesystem != nil {
-		filesystem := *input.Filesystem
-		filesystem.AllowWrite = append([]string(nil), input.Filesystem.AllowWrite...)
-		filesystem.DenyWrite = append([]string(nil), input.Filesystem.DenyWrite...)
-		filesystem.DenyRead = append([]string(nil), input.Filesystem.DenyRead...)
-		filesystem.AllowRead = append([]string(nil), input.Filesystem.AllowRead...)
-		filesystem.AllowManagedReadPathsOnly = cloneBoolPointer(input.Filesystem.AllowManagedReadPathsOnly)
-		filesystem.AllowGitConfig = cloneBoolPointer(input.Filesystem.AllowGitConfig)
-		result.Filesystem = &filesystem
+		fs := *input.Filesystem
+		fs.AllowWrite = slices.Clone(input.Filesystem.AllowWrite)
+		fs.DenyWrite = slices.Clone(input.Filesystem.DenyWrite)
+		fs.DenyRead = slices.Clone(input.Filesystem.DenyRead)
+		fs.AllowRead = slices.Clone(input.Filesystem.AllowRead)
+		fs.AllowManagedReadPathsOnly = clonePtr(input.Filesystem.AllowManagedReadPathsOnly)
+		fs.AllowGitConfig = clonePtr(input.Filesystem.AllowGitConfig)
+		result.Filesystem = &fs
 	}
 	if len(input.IgnoreViolations) > 0 {
 		result.IgnoreViolations = make(map[string][]string, len(input.IgnoreViolations))
 		for key, value := range input.IgnoreViolations {
-			result.IgnoreViolations[key] = append([]string(nil), value...)
+			result.IgnoreViolations[key] = slices.Clone(value)
 		}
 	}
 	if input.Ripgrep != nil {
-		ripgrep := *input.Ripgrep
-		ripgrep.Args = append([]string(nil), input.Ripgrep.Args...)
-		result.Ripgrep = &ripgrep
+		rg := *input.Ripgrep
+		rg.Args = slices.Clone(input.Ripgrep.Args)
+		result.Ripgrep = &rg
 	}
-	if input.Seccomp != nil {
-		seccomp := *input.Seccomp
-		result.Seccomp = &seccomp
-	}
-	result.Enabled = cloneBoolPointer(input.Enabled)
-	result.FailIfUnavailable = cloneBoolPointer(input.FailIfUnavailable)
-	result.AutoAllowBashIfSandboxed = cloneBoolPointer(input.AutoAllowBashIfSandboxed)
-	result.AllowUnsandboxedCommands = cloneBoolPointer(input.AllowUnsandboxedCommands)
-	result.MandatoryDenySearchDepth = cloneIntPointer(input.MandatoryDenySearchDepth)
-	result.AllowPty = cloneBoolPointer(input.AllowPty)
-	if input.EnabledPlatforms != nil {
-		result.EnabledPlatforms = append([]string{}, input.EnabledPlatforms...)
-	}
-	result.EnableWeakerNestedSandbox = cloneBoolPointer(input.EnableWeakerNestedSandbox)
-	result.EnableWeakerNetworkIsolation = cloneBoolPointer(input.EnableWeakerNetworkIsolation)
-	result.AllowAppleEvents = cloneBoolPointer(input.AllowAppleEvents)
-	result.ExcludedCommands = append([]string(nil), input.ExcludedCommands...)
+	result.Seccomp = clonePtr(input.Seccomp)
+	result.Enabled = clonePtr(input.Enabled)
+	result.FailIfUnavailable = clonePtr(input.FailIfUnavailable)
+	result.AutoAllowBashIfSandboxed = clonePtr(input.AutoAllowBashIfSandboxed)
+	result.AllowUnsandboxedCommands = clonePtr(input.AllowUnsandboxedCommands)
+	result.MandatoryDenySearchDepth = clonePtr(input.MandatoryDenySearchDepth)
+	result.AllowPty = clonePtr(input.AllowPty)
+	result.EnabledPlatforms = slices.Clone(input.EnabledPlatforms)
+	result.EnableWeakerNestedSandbox = clonePtr(input.EnableWeakerNestedSandbox)
+	result.EnableWeakerNetworkIsolation = clonePtr(input.EnableWeakerNetworkIsolation)
+	result.AllowAppleEvents = clonePtr(input.AllowAppleEvents)
+	result.ExcludedCommands = slices.Clone(input.ExcludedCommands)
 	result.Extra = jsonvalue.CloneMapPreserveTypedSlices(input.Extra)
 	return &result
 }
@@ -680,34 +657,7 @@ func cloneToolConfig(input *ToolConfig) *ToolConfig {
 		return nil
 	}
 	result := *input
-	if input.AskUserQuestion != nil {
-		ask := *input.AskUserQuestion
-		result.AskUserQuestion = &ask
-	}
+	result.AskUserQuestion = clonePtr(input.AskUserQuestion)
 	result.Extra = jsonvalue.CloneMapPreserveTypedSlices(input.Extra)
-	return &result
-}
-
-func cloneDirectConnectOptions(input *DirectConnectOptions) *DirectConnectOptions {
-	if input == nil {
-		return nil
-	}
-	result := *input
-	return &result
-}
-
-func cloneBoolPointer(input *bool) *bool {
-	if input == nil {
-		return nil
-	}
-	result := *input
-	return &result
-}
-
-func cloneIntPointer(input *int) *int {
-	if input == nil {
-		return nil
-	}
-	result := *input
 	return &result
 }

@@ -2,75 +2,33 @@ package jsonvalue
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
 )
 
-func CloneMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	output := make(map[string]any, len(input))
-	for key, value := range input {
-		output[key] = CloneValue(value)
-	}
-	return output
-}
+func CloneMap(input map[string]any) map[string]any { return cloneMapWith(input, false) }
 
 func CloneMapOrEmpty(input map[string]any) map[string]any {
 	if len(input) == 0 {
 		return map[string]any{}
 	}
-	return CloneMap(input)
+	return cloneMapWith(input, false)
 }
 
-func CloneAnySlice(input []any) []any {
-	if input == nil {
-		return nil
-	}
-	output := make([]any, 0, len(input))
-	for _, item := range input {
-		output = append(output, CloneValue(item))
-	}
-	return output
-}
+func CloneAnySlice(input []any) []any { return cloneAnySliceWith(input, false) }
 
-func CloneStringMap(input map[string]string) map[string]string {
-	if input == nil {
-		return nil
-	}
-	output := make(map[string]string, len(input))
-	for key, value := range input {
-		output[key] = value
-	}
-	return output
-}
+func CloneStringMap(input map[string]string) map[string]string { return maps.Clone(input) }
 
-func CloneStringSlice(input []string) []string {
-	return append([]string(nil), input...)
-}
+func CloneStringSlice(input []string) []string { return append([]string(nil), input...) }
 
 func CloneMapPreserveTypedSlices(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	output := make(map[string]any, len(input))
-	for key, value := range input {
-		output[key] = CloneValuePreserveTypedSlices(value)
-	}
-	return output
+	return cloneMapWith(input, true)
 }
 
 func CloneAnySlicePreserveTypedSlices(input []any) []any {
-	if input == nil {
-		return nil
-	}
-	output := make([]any, 0, len(input))
-	for _, item := range input {
-		output = append(output, CloneValuePreserveTypedSlices(item))
-	}
-	return output
+	return cloneAnySliceWith(input, true)
 }
 
 func CloneMapSlice(input []map[string]any) []map[string]any {
@@ -79,23 +37,52 @@ func CloneMapSlice(input []map[string]any) []map[string]any {
 	}
 	output := make([]map[string]any, 0, len(input))
 	for _, item := range input {
-		output = append(output, CloneMapPreserveTypedSlices(item))
+		output = append(output, cloneMapWith(item, true))
 	}
 	return output
 }
 
-func CloneValue(value any) any {
+func CloneValue(value any) any { return cloneValueWith(value, false) }
+
+func CloneValuePreserveTypedSlices(value any) any { return cloneValueWith(value, true) }
+
+func cloneMapWith(input map[string]any, preserveTypedSlices bool) map[string]any {
+	if input == nil {
+		return nil
+	}
+	output := make(map[string]any, len(input))
+	for key, value := range input {
+		output[key] = cloneValueWith(value, preserveTypedSlices)
+	}
+	return output
+}
+
+func cloneAnySliceWith(input []any, preserveTypedSlices bool) []any {
+	if input == nil {
+		return nil
+	}
+	output := make([]any, 0, len(input))
+	for _, item := range input {
+		output = append(output, cloneValueWith(item, preserveTypedSlices))
+	}
+	return output
+}
+
+func cloneValueWith(value any, preserveTypedSlices bool) any {
 	switch typed := value.(type) {
 	case map[string]any:
-		return CloneMap(typed)
+		return cloneMapWith(typed, preserveTypedSlices)
 	case map[string]string:
-		return CloneStringMap(typed)
+		return maps.Clone(typed)
 	case []any:
-		return CloneAnySlice(typed)
+		return cloneAnySliceWith(typed, preserveTypedSlices)
 	case []map[string]any:
+		if preserveTypedSlices {
+			return CloneMapSlice(typed)
+		}
 		out := make([]any, 0, len(typed))
 		for _, item := range typed {
-			out = append(out, CloneMap(item))
+			out = append(out, cloneMapWith(item, false))
 		}
 		return out
 	case []string:
@@ -105,21 +92,16 @@ func CloneValue(value any) any {
 	}
 }
 
-func CloneValuePreserveTypedSlices(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		return CloneMapPreserveTypedSlices(typed)
-	case map[string]string:
-		return CloneStringMap(typed)
-	case []any:
-		return CloneAnySlicePreserveTypedSlices(typed)
-	case []map[string]any:
-		return CloneMapSlice(typed)
-	case []string:
-		return CloneStringSlice(typed)
-	default:
-		return typed
+// DecodeMapInto 通过 JSON 往返将动态 map 解码到带原生混合大小写标签的结构体。
+func DecodeMapInto[T any](raw any) T {
+	var out T
+	if raw == nil {
+		return out
 	}
+	if data, err := json.Marshal(raw); err == nil {
+		_ = json.Unmarshal(data, &out)
+	}
+	return out
 }
 
 func StringValue(value any) string {
@@ -150,29 +132,8 @@ func BoolValue(value any) bool {
 }
 
 func IntValue(value any) int {
-	switch typed := value.(type) {
-	case int:
-		return typed
-	case int8:
-		return int(typed)
-	case int16:
-		return int(typed)
-	case int32:
-		return int(typed)
-	case int64:
-		return int(typed)
-	case float32:
-		return int(typed)
-	case float64:
-		return int(typed)
-	case json.Number:
-		if parsed, err := typed.Int64(); err == nil {
-			return int(parsed)
-		}
-		return 0
-	default:
-		return 0
-	}
+	parsed, _ := Int64Value(value)
+	return int(parsed)
 }
 
 // IntValueStrict 将动态 JSON 值解析为整数，拒绝带小数的数值。
@@ -395,15 +356,6 @@ func MapValue(value any) map[string]any {
 		return out
 	}
 	return map[string]any{}
-}
-
-// CloneMapValue 将动态 JSON map 值解析为保留类型切片的副本。
-func CloneMapValue(value any) map[string]any {
-	out, ok := AnyMap(value)
-	if !ok || len(out) == 0 {
-		return nil
-	}
-	return CloneMapPreserveTypedSlices(out)
 }
 
 func SliceValue(value any) []any {

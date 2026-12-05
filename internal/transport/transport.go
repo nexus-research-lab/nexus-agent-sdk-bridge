@@ -70,3 +70,10 @@ func NewDirectConnectTransport(config DirectConnectConfig) Transport {
 func NewProcessTransport(config ProcessConfig) Transport {
 	return NewProcessManager(config)
 }
+
+func effectiveMaxBufferSize(configured int) int {
+	if configured > 0 {
+		return configured
+	}
+	return defaultMaxBufferSize
+}

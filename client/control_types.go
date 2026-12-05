@@ -193,18 +193,54 @@ type initializeSnapshot struct {
 	Raw                   map[string]any
 }
 
+// decodeRawItems 将对象数组逐项解码并按需挂载原始 map。
+func decodeRawItems[T any](raw any, attach func(*T, map[string]any)) []T {
+	items := jsonvalue.MapSliceValue(raw)
+	result := make([]T, 0, len(items))
+	for _, item := range items {
+		decoded := jsonvalue.DecodeMapInto[T](item)
+		if attach != nil {
+			attach(&decoded, item)
+		}
+		result = append(result, decoded)
+	}
+	return result
+}
+
+func cloneRawSlice[T any](items []T, cloneRaw func(*T)) []T {
+	result := make([]T, len(items))
+	copy(result, items)
+	for i := range result {
+		cloneRaw(&result[i])
+	}
+	return result
+}
+
+func cloneNonNilMapPreserveTyped(payload map[string]any) map[string]any {
+	if cloned := jsonvalue.CloneMapPreserveTypedSlices(payload); cloned != nil {
+		return cloned
+	}
+	return map[string]any{}
+}
+
 func decodeInitializeSnapshot(payload map[string]any) initializeSnapshot {
+	accountRaw := jsonvalue.MapValue(payload["account"])
+	account := jsonvalue.DecodeMapInto[AccountInfo](accountRaw)
+	account.Raw = accountRaw
 	return initializeSnapshot{
 		SessionID:             jsonvalue.StringValue(payload["session_id"]),
 		ProtocolCapabilities:  jsonvalue.StringSliceValue(payload["protocol_capabilities"]),
 		Commands:              decodeSlashCommands(payload["commands"]),
-		Agents:                decodeAgents(payload["agents"]),
+		Agents:                decodeRawItems(payload["agents"], func(a *AgentInfo, raw map[string]any) { a.Raw = raw }),
 		OutputStyle:           jsonvalue.StringValue(payload["output_style"]),
 		AvailableOutputStyles: jsonvalue.StringSliceValue(payload["available_output_styles"]),
-		Models:                decodeModels(payload["models"]),
-		Account:               decodeAccountInfo(payload["account"]),
-		FastModeState:         jsonvalue.StringValue(payload["fast_mode_state"]),
-		Raw:                   payload,
+		Models: decodeRawItems(payload["models"], func(m *ModelInfo, raw map[string]any) {
+			m.Name = m.ID
+			m.Raw = raw
+		}),
+		Account:       account,
+		FastModeState: jsonvalue.StringValue(payload["fast_mode_state"]),
+		Raw:           payload,
 	}
 }
 
@@ -212,90 +248,23 @@ func decodeSlashCommands(raw any) []SlashCommand {
 	items := jsonvalue.MapSliceValue(raw)
 	result := make([]SlashCommand, 0, len(items))
 	for _, item := range items {
-		if userInvocable := parseOptionalBool(item["userInvocable"]); userInvocable != nil && !*userInvocable {
+		if b, ok := item["userInvocable"].(bool); ok && !b {
 			continue
 		}
-		name := strings.TrimSpace(jsonvalue.StringValue(item["name"]))
-		if name == "" {
+		if s, ok := item["userInvocable"].(string); ok && strings.EqualFold(strings.TrimSpace(s), "false") {
 			continue
 		}
-		result = append(result, SlashCommand{
-			Name:         name,
-			Description:  jsonvalue.StringValue(item["description"]),
-			ArgumentHint: jsonvalue.StringValue(item["argumentHint"]),
-			Raw:          item,
-		})
-	}
-	return result
-}
-
-func parseOptionalBool(value any) *bool {
-	switch typed := value.(type) {
-	case bool:
-		result := typed
-		return &result
-	case string:
-		switch strings.TrimSpace(strings.ToLower(typed)) {
-		case "true":
-			result := true
-			return &result
-		case "false":
-			result := false
-			return &result
+		cmd := jsonvalue.DecodeMapInto[SlashCommand](item)
+		if cmd.Name = strings.TrimSpace(cmd.Name); cmd.Name == "" {
+			continue
 		}
-	}
-	return nil
-}
-
-func decodeModels(raw any) []ModelInfo {
-	items := jsonvalue.MapSliceValue(raw)
-	result := make([]ModelInfo, 0, len(items))
-	for _, item := range items {
-		value := jsonvalue.StringValue(item["value"])
-		result = append(result, ModelInfo{
-			ID:          value,
-			Name:        value,
-			DisplayName: jsonvalue.StringValue(item["displayName"]),
-			Vendor:      jsonvalue.StringValue(item["description"]),
-			Raw:         item,
-		})
+		cmd.Raw = item
+		result = append(result, cmd)
 	}
 	return result
-}
-
-func decodeAgents(raw any) []AgentInfo {
-	items := jsonvalue.MapSliceValue(raw)
-	result := make([]AgentInfo, 0, len(items))
-	for _, item := range items {
-		result = append(result, AgentInfo{
-			Name:        jsonvalue.StringValue(item["name"]),
-			Description: jsonvalue.StringValue(item["description"]),
-			Prompt:      jsonvalue.StringValue(item["prompt"]),
-			Model:       jsonvalue.StringValue(item["model"]),
-			Raw:         item,
-		})
-	}
-	return result
-}
-
-func decodeAccountInfo(raw any) AccountInfo {
-	item := jsonvalue.MapValue(raw)
-	return AccountInfo{
-		Email:            jsonvalue.StringValue(item["email"]),
-		Organization:     jsonvalue.StringValue(item["organization"]),
-		SubscriptionType: jsonvalue.StringValue(item["subscriptionType"]),
-		TokenSource:      jsonvalue.StringValue(item["tokenSource"]),
-		APIKeySource:     jsonvalue.StringValue(item["apiKeySource"]),
-		APIProvider:      jsonvalue.StringValue(item["apiProvider"]),
-		Raw:              item,
-	}
 }
 
 func cloneInitializationResult(info initializeSnapshot) InitializationResult {
-	raw := jsonvalue.CloneMap(info.Raw)
-	if raw == nil {
-		raw = map[string]any{}
-	}
 	return InitializationResult{
 		Account:               cloneAccountInfo(info.Account),
 		Agents:                cloneAgentInfos(info.Agents),
@@ -304,252 +273,80 @@ func cloneInitializationResult(info initializeSnapshot) InitializationResult {
 		Models:                cloneModelInfos(info.Models),
 		OutputStyle:           info.OutputStyle,
 		FastModeState:         info.FastModeState,
-		Raw:                   raw,
+		Raw:                   jsonvalue.CloneMapOrEmpty(info.Raw),
 	}
 }
 
 func cloneSlashCommands(commands []SlashCommand) []SlashCommand {
 	result := make([]SlashCommand, 0, len(commands))
-	for _, command := range commands {
-		name := strings.TrimSpace(command.Name)
-		if name == "" {
+	for _, cmd := range commands {
+		if cmd.Name = strings.TrimSpace(cmd.Name); cmd.Name == "" {
 			continue
 		}
-		result = append(result, SlashCommand{
-			Name:         name,
-			Description:  command.Description,
-			ArgumentHint: command.ArgumentHint,
-			Raw:          jsonvalue.CloneMap(command.Raw),
-		})
+		cmd.Raw = jsonvalue.CloneMap(cmd.Raw)
+		result = append(result, cmd)
 	}
 	return result
 }
 
 func cloneModelInfos(models []ModelInfo) []ModelInfo {
-	result := make([]ModelInfo, 0, len(models))
-	for _, model := range models {
-		result = append(result, ModelInfo{
-			ID:          model.ID,
-			Name:        model.Name,
-			DisplayName: model.DisplayName,
-			Vendor:      model.Vendor,
-			Raw:         jsonvalue.CloneMap(model.Raw),
-		})
-	}
-	return result
+	return cloneRawSlice(models, func(m *ModelInfo) { m.Raw = jsonvalue.CloneMap(m.Raw) })
 }
 
 func cloneAgentInfos(agents []AgentInfo) []AgentInfo {
-	result := make([]AgentInfo, 0, len(agents))
-	for _, agent := range agents {
-		result = append(result, AgentInfo{
-			Name:        agent.Name,
-			Description: agent.Description,
-			Prompt:      agent.Prompt,
-			Model:       agent.Model,
-			Raw:         jsonvalue.CloneMap(agent.Raw),
-		})
-	}
-	return result
+	return cloneRawSlice(agents, func(a *AgentInfo) { a.Raw = jsonvalue.CloneMap(a.Raw) })
 }
 
 func cloneAccountInfo(account AccountInfo) AccountInfo {
-	raw := jsonvalue.CloneMap(account.Raw)
-	if raw == nil {
-		raw = map[string]any{}
-	}
-	return AccountInfo{
-		APIProvider:      account.APIProvider,
-		APIKeySource:     account.APIKeySource,
-		Email:            account.Email,
-		Organization:     account.Organization,
-		SubscriptionType: account.SubscriptionType,
-		TokenSource:      account.TokenSource,
-		Raw:              raw,
-	}
+	account.Raw = jsonvalue.CloneMapOrEmpty(account.Raw)
+	return account
 }
 
 func decodeSettingsResponse(payload map[string]any) SettingsResponse {
-	sources := []SettingsSource{}
-	for _, item := range jsonvalue.SliceValue(payload["sources"]) {
-		source := jsonvalue.MapValue(item)
-		if len(source) == 0 {
-			continue
-		}
-		sources = append(sources, SettingsSource{
-			Source:   jsonvalue.StringValue(source["source"]),
-			Settings: jsonvalue.CloneMapPreserveTypedSlices(jsonvalue.MapValue(source["settings"])),
-			Raw:      jsonvalue.CloneMapPreserveTypedSlices(source),
-		})
-	}
-
-	raw := jsonvalue.CloneMapPreserveTypedSlices(payload)
-	if raw == nil {
-		raw = map[string]any{}
-	}
-	return SettingsResponse{
+	res := SettingsResponse{
 		Effective: jsonvalue.CloneMapPreserveTypedSlices(jsonvalue.MapValue(payload["effective"])),
-		Sources:   sources,
-		Applied:   decodeSettingsApplied(payload["applied"]),
-		Raw:       raw,
+		Sources: decodeRawItems(payload["sources"], func(s *SettingsSource, item map[string]any) {
+			s.Settings = jsonvalue.CloneMapPreserveTypedSlices(jsonvalue.MapValue(item["settings"]))
+			s.Raw = jsonvalue.CloneMapPreserveTypedSlices(item)
+		}),
+		Raw: cloneNonNilMapPreserveTyped(payload),
 	}
+	if applied := jsonvalue.MapValue(payload["applied"]); len(applied) > 0 {
+		res.Applied = jsonvalue.DecodeMapInto[SettingsApplied](applied)
+		res.Applied.Raw = jsonvalue.CloneMapPreserveTypedSlices(applied)
+	}
+	return res
 }
 
 func decodeAutoDreamResult(payload map[string]any) AutoDreamResult {
-	nextCheckAtMS, _ := jsonvalue.Int64Value(payload["next_check_at_ms"])
-	raw := jsonvalue.CloneMapPreserveTypedSlices(payload)
-	if raw == nil {
-		raw = map[string]any{}
-	}
-	return AutoDreamResult{
-		Status:           AutoDreamStatus(jsonvalue.StringValue(payload["status"])),
-		Reason:           jsonvalue.StringValue(payload["reason"]),
-		SessionsReviewed: jsonvalue.IntValue(payload["sessions_reviewed"]),
-		NextCheckAtMS:    nextCheckAtMS,
-		Summary:          jsonvalue.StringValue(payload["summary"]),
-		WrittenPaths:     jsonvalue.StringSliceValue(payload["written_paths"]),
-		Raw:              raw,
-	}
-}
-
-func decodeSettingsApplied(raw any) SettingsApplied {
-	payload := jsonvalue.MapValue(raw)
-	if len(payload) == 0 {
-		return SettingsApplied{}
-	}
-	return SettingsApplied{
-		Model:  jsonvalue.StringValue(payload["model"]),
-		Effort: optionalStringValue(payload["effort"]),
-		Raw:    jsonvalue.CloneMapPreserveTypedSlices(payload),
-	}
-}
-
-func optionalStringValue(value any) *string {
-	if value == nil {
-		return nil
-	}
-	switch typed := value.(type) {
-	case string:
-		return &typed
-	default:
-		text := jsonvalue.StringValue(value)
-		if text == "" {
-			return nil
-		}
-		return &text
-	}
+	res := jsonvalue.DecodeMapInto[AutoDreamResult](payload)
+	res.Raw = cloneNonNilMapPreserveTyped(payload)
+	return res
 }
 
 func decodeContextUsageResponse(payload map[string]any) ContextUsageResponse {
-	categories := make([]ContextUsageCategory, 0, len(jsonvalue.SliceValue(payload["categories"])))
-	for _, item := range jsonvalue.SliceValue(payload["categories"]) {
-		category := jsonvalue.MapValue(item)
-		if len(category) == 0 {
-			continue
-		}
-		categories = append(categories, ContextUsageCategory{
-			Name:       jsonvalue.StringValue(category["name"]),
-			Tokens:     jsonvalue.IntValue(category["tokens"]),
-			Color:      jsonvalue.StringValue(category["color"]),
-			IsDeferred: jsonvalue.BoolValue(category["isDeferred"]),
-		})
+	attachEntryRaw := func(e *ContextUsageEntry, item map[string]any) { e.Raw = item }
+	res := jsonvalue.DecodeMapInto[ContextUsageResponse](payload)
+	res.Categories = decodeRawItems[ContextUsageCategory](payload["categories"], nil)
+	res.MemoryFiles = decodeRawItems(payload["memoryFiles"], attachEntryRaw)
+	res.MCPTools = decodeRawItems(payload["mcpTools"], attachEntryRaw)
+	res.Agents = decodeRawItems(payload["agents"], attachEntryRaw)
+	res.DeferredBuiltinTools = decodeRawItems(payload["deferredBuiltinTools"], attachEntryRaw)
+	res.SystemTools = decodeRawItems(payload["systemTools"], attachEntryRaw)
+	res.SystemPromptSections = decodeRawItems(payload["systemPromptSections"], attachEntryRaw)
+	rows := jsonvalue.SliceValue(payload["gridRows"])
+	res.GridRows = make([][]ContextUsageGridCell, 0, len(rows))
+	for _, rowRaw := range rows {
+		res.GridRows = append(res.GridRows, decodeRawItems(rowRaw, func(c *ContextUsageGridCell, item map[string]any) { c.Raw = item }))
 	}
-
-	return ContextUsageResponse{
-		Categories:           categories,
-		TotalTokens:          jsonvalue.IntValue(payload["totalTokens"]),
-		MaxTokens:            jsonvalue.IntValue(payload["maxTokens"]),
-		RawMaxTokens:         jsonvalue.IntValue(payload["rawMaxTokens"]),
-		Percentage:           jsonvalue.FloatValue(payload["percentage"]),
-		Model:                jsonvalue.StringValue(payload["model"]),
-		IsAutoCompactEnabled: jsonvalue.BoolValue(payload["isAutoCompactEnabled"]),
-		MemoryFiles:          decodeContextUsageEntries(payload["memoryFiles"]),
-		MCPTools:             decodeContextUsageEntries(payload["mcpTools"]),
-		Agents:               decodeContextUsageEntries(payload["agents"]),
-		GridRows:             decodeContextUsageGridRows(payload["gridRows"]),
-		AutoCompactThreshold: jsonvalue.IntValue(payload["autoCompactThreshold"]),
-		DeferredBuiltinTools: decodeContextUsageEntries(payload["deferredBuiltinTools"]),
-		SystemTools:          decodeContextUsageEntries(payload["systemTools"]),
-		SystemPromptSections: decodeContextUsageEntries(payload["systemPromptSections"]),
-		SlashCommands:        decodeContextUsageSlashCommands(payload["slashCommands"]),
-		APIUsage:             decodeContextUsageAPIUsage(payload["apiUsage"]),
-		Raw:                  payload,
-	}
+	res.SlashCommands.Raw = jsonvalue.MapValue(payload["slashCommands"])
+	res.APIUsage.Raw = jsonvalue.MapValue(payload["apiUsage"])
+	res.Raw = payload
+	return res
 }
 
 func decodeRewindFilesResult(payload map[string]any) RewindFilesResult {
-	return RewindFilesResult{
-		CanRewind:    jsonvalue.BoolValue(payload["canRewind"]),
-		Error:        jsonvalue.StringValue(payload["error"]),
-		FilesChanged: jsonvalue.StringSliceValue(payload["filesChanged"]),
-		Insertions:   jsonvalue.IntValue(payload["insertions"]),
-		Deletions:    jsonvalue.IntValue(payload["deletions"]),
-		Raw:          payload,
-	}
-}
-
-func decodeContextUsageEntries(raw any) []ContextUsageEntry {
-	items := jsonvalue.MapSliceValue(raw)
-	result := make([]ContextUsageEntry, 0, len(items))
-	for _, item := range items {
-		result = append(result, ContextUsageEntry{
-			Name:       jsonvalue.StringValue(item["name"]),
-			Path:       jsonvalue.StringValue(item["path"]),
-			Type:       jsonvalue.StringValue(item["type"]),
-			ServerName: jsonvalue.StringValue(item["serverName"]),
-			IsLoaded:   jsonvalue.BoolValue(item["isLoaded"]),
-			AgentType:  jsonvalue.StringValue(item["agentType"]),
-			Source:     jsonvalue.StringValue(item["source"]),
-			Tokens:     jsonvalue.IntValue(item["tokens"]),
-			Raw:        item,
-		})
-	}
-	return result
-}
-
-func decodeContextUsageGridRows(raw any) [][]ContextUsageGridCell {
-	rows := jsonvalue.SliceValue(raw)
-	result := make([][]ContextUsageGridCell, 0, len(rows))
-	for _, rowRaw := range rows {
-		cells := jsonvalue.SliceValue(rowRaw)
-		row := make([]ContextUsageGridCell, 0, len(cells))
-		for _, cellRaw := range cells {
-			cell := jsonvalue.MapValue(cellRaw)
-			if len(cell) == 0 {
-				continue
-			}
-			row = append(row, ContextUsageGridCell{
-				Color:          jsonvalue.StringValue(cell["color"]),
-				IsFilled:       jsonvalue.BoolValue(cell["isFilled"]),
-				CategoryName:   jsonvalue.StringValue(cell["categoryName"]),
-				Tokens:         jsonvalue.IntValue(cell["tokens"]),
-				Percentage:     jsonvalue.FloatValue(cell["percentage"]),
-				SquareFullness: jsonvalue.FloatValue(cell["squareFullness"]),
-				Raw:            cell,
-			})
-		}
-		result = append(result, row)
-	}
-	return result
-}
-
-func decodeContextUsageSlashCommands(raw any) ContextUsageSlashCommands {
-	payload := jsonvalue.MapValue(raw)
-	return ContextUsageSlashCommands{
-		TotalCommands:    jsonvalue.IntValue(payload["totalCommands"]),
-		IncludedCommands: jsonvalue.IntValue(payload["includedCommands"]),
-		Tokens:           jsonvalue.IntValue(payload["tokens"]),
-		Raw:              payload,
-	}
-}
-
-func decodeContextUsageAPIUsage(raw any) ContextUsageAPIUsage {
-	payload := jsonvalue.MapValue(raw)
-	return ContextUsageAPIUsage{
-		InputTokens:              jsonvalue.IntValue(payload["input_tokens"]),
-		OutputTokens:             jsonvalue.IntValue(payload["output_tokens"]),
-		CacheCreationInputTokens: jsonvalue.IntValue(payload["cache_creation_input_tokens"]),
-		CacheReadInputTokens:     jsonvalue.IntValue(payload["cache_read_input_tokens"]),
-		Raw:                      payload,
-	}
+	res := jsonvalue.DecodeMapInto[RewindFilesResult](payload)
+	res.Raw = payload
+	return res
 }

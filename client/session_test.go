@@ -121,7 +121,7 @@ func TestProjectPathHashSuffixMatchesBunHashFixtures(t *testing.T) {
 }
 
 func TestBuildProcessTransportEnvUnifiesClaudeAndNexusConfigRoot(t *testing.T) {
-	processEnv := buildProcessTransportEnv(resolvedOptions{
+	processEnv := buildProcessTransportEnv(Options{
 		Env: map[string]string{
 			processConfigDirEnv: "/tmp/from-claude",
 		},

@@ -20,42 +20,6 @@ import (
 	"github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 )
 
-func decodePermissionUpdates(raw any) []permission.Update {
-	items := jsonvalue.SliceValue(raw)
-	updates := make([]permission.Update, 0, len(items))
-	for _, item := range items {
-		payload := jsonvalue.MapValue(item)
-		if len(payload) == 0 {
-			continue
-		}
-
-		updates = append(updates, permission.Update{
-			Type:        jsonvalue.StringValue(payload["type"]),
-			Rules:       decodePermissionRuleValues(payload["rules"]),
-			Behavior:    permission.Behavior(jsonvalue.StringValue(payload["behavior"])),
-			Mode:        permission.Mode(jsonvalue.StringValue(payload["mode"])),
-			Directories: jsonvalue.StringSliceValue(payload["directories"]),
-			Destination: permission.UpdateDestination(jsonvalue.StringValue(payload["destination"])),
-		})
-	}
-	return updates
-}
-
-func decodePermissionRuleValues(raw any) []permission.RuleValue {
-	items := jsonvalue.SliceValue(raw)
-	values := make([]permission.RuleValue, 0, len(items))
-	for _, item := range items {
-		payload := jsonvalue.MapValue(item)
-		if len(payload) == 0 {
-			continue
-		}
-		values = append(values, permission.RuleValue{
-			ToolName:    jsonvalue.StringValue(payload["toolName"]),
-			RuleContent: jsonvalue.StringValue(payload["ruleContent"]),
-		})
-	}
-	return values
-}
 func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[string]any) map[string]any {
 	opts := c.optionsSnapshot()
 	if opts.Callbacks.PermissionHandler == nil {
@@ -73,23 +37,13 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 		}
 		boundary = permission.Boundary(value)
 	}
-	permissionRequest := permission.Request{
-		Boundary:              boundary,
-		ToolName:              jsonvalue.StringValue(request["tool_name"]),
-		Input:                 jsonvalue.MapValue(request["input"]),
-		PermissionSuggestions: decodePermissionUpdates(request["permission_suggestions"]),
-		BlockedPath:           jsonvalue.StringValue(request["blocked_path"]),
-		DecisionReason:        jsonvalue.StringValue(request["decision_reason"]),
-		Title:                 jsonvalue.StringValue(request["title"]),
-		DisplayName:           jsonvalue.StringValue(request["display_name"]),
-		Description:           jsonvalue.StringValue(request["description"]),
-		ToolUseID:             jsonvalue.StringValue(request["tool_use_id"]),
-		AgentID:               jsonvalue.StringValue(request["agent_id"]),
-	}
-
+	permissionRequest := jsonvalue.DecodeMapInto[permission.Request](request)
+	permissionRequest.Boundary = boundary
+	permissionRequest.Input = jsonvalue.MapValue(request["input"])
+	permissionRequest.PermissionSuggestions = decodeRawItems[permission.Update](request["permission_suggestions"], nil)
 	permissionRequest.RequiresHuman, _ = request["requires_human"].(bool)
-	if review := jsonvalue.MapValue(request["review"]); len(review) > 0 {
-		permissionRequest.Review = &permission.Review{Status: jsonvalue.StringValue(review["status"]), Risk: jsonvalue.StringValue(review["risk"]), Authorization: jsonvalue.StringValue(review["authorization"]), Rationale: jsonvalue.StringValue(review["rationale"])}
+	if len(jsonvalue.MapValue(request["review"])) == 0 {
+		permissionRequest.Review = nil
 	}
 
 	decision, err := opts.Callbacks.PermissionHandler(ctx, permissionRequest)
@@ -100,43 +54,38 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 		}
 	}
 
+	var response map[string]any
 	if decision.Behavior == permission.BehaviorAllow {
 		updatedInput := decision.UpdatedInput
 		if updatedInput == nil {
 			updatedInput = permissionRequest.Input
 		}
-		response := map[string]any{
+		response = map[string]any{
 			"behavior":     "allow",
 			"updatedInput": updatedInput,
 		}
 		if decision.AcceptFeedback != "" {
 			response["acceptFeedback"] = decision.AcceptFeedback
 		}
-		if len(decision.ContentBlocks) > 0 {
-			blocks := make([]map[string]any, len(decision.ContentBlocks))
-			for i, block := range decision.ContentBlocks {
-				blocks[i] = jsonvalue.CloneMap(block)
-			}
-			response["contentBlocks"] = blocks
-		}
 		if len(decision.UpdatedPermissions) > 0 {
-			response["updatedPermissions"] = append([]permission.Update(nil), decision.UpdatedPermissions...)
+			response["updatedPermissions"] = slices.Clone(decision.UpdatedPermissions)
 		}
-		return response
-	}
-
-	response := map[string]any{
-		"behavior": "deny",
-		"message":  decision.Message,
-	}
-	errorCode := strings.TrimSpace(string(decision.ErrorCode))
-	if errorCode != "" {
-		if toolUseID := strings.TrimSpace(permissionRequest.ToolUseID); toolUseID != "" {
-			c.permissionErrors.set(toolUseID, errorCode)
+	} else {
+		response = map[string]any{
+			"behavior": "deny",
+			"message":  decision.Message,
 		}
-		// errorCode 是 nxs 的可选扩展；Claude Code 由 bridge 在结果消息上补写。
-		if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
-			response["errorCode"] = errorCode
+		if errorCode := strings.TrimSpace(string(decision.ErrorCode)); errorCode != "" {
+			if toolUseID := strings.TrimSpace(permissionRequest.ToolUseID); toolUseID != "" {
+				c.permissionErrors.set(toolUseID, errorCode)
+			}
+			// errorCode 是 nxs 的可选扩展；Claude Code 由 bridge 在结果消息上补写。
+			if normalizedRuntimeKind(opts.Runtime.Kind) == RuntimeNXS {
+				response["errorCode"] = errorCode
+			}
+		}
+		if decision.Interrupt {
+			response["interrupt"] = true
 		}
 	}
 	if len(decision.ContentBlocks) > 0 {
@@ -145,9 +94,6 @@ func (c *sessionCore) resolvePermissionRequest(ctx context.Context, request map[
 			blocks[i] = jsonvalue.CloneMap(block)
 		}
 		response["contentBlocks"] = blocks
-	}
-	if decision.Interrupt {
-		response["interrupt"] = true
 	}
 	return response
 }
@@ -296,8 +242,8 @@ func (c *sessionCore) buildInitializeRequest() protocol.ControlRequest {
 	if len(opts.Agents) > 0 {
 		request.Agents = agent.EncodeDefinitions(opts.Agents)
 	}
-	if registry := c.currentSDKMCPServers(); len(registry) > 0 {
-		request.SDKMCPServers = sortedKeys(registry)
+	if registry := c.sdkMCPServers.snapshot(); len(registry) > 0 {
+		request.SDKMCPServers = slices.Sorted(maps.Keys(registry))
 	}
 	if schema := opts.outputSchema(); len(schema) > 0 {
 		request.JSONSchema = schema
@@ -426,15 +372,14 @@ func (c *sessionCore) handleControlRequestFor(streams *sessionStreams, activeTra
 	}()
 
 	subtype := jsonvalue.StringValue(request["subtype"])
+	var response map[string]any
+	var err error
 	switch subtype {
 	case "can_use_tool":
-		response := c.resolvePermissionRequest(ctx, request)
-		if ctx.Err() != nil {
-			return
-		}
-		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
+		response = c.resolvePermissionRequest(ctx, request)
 	case "hook_callback":
-		response, onApplied, err := c.resolveHookCallback(ctx, request)
+		var onApplied func(hook.AppliedAck)
+		response, onApplied, err = c.resolveHookCallback(ctx, request)
 		if ctx.Err() != nil {
 			return
 		}
@@ -452,56 +397,30 @@ func (c *sessionCore) handleControlRequestFor(streams *sessionStreams, activeTra
 		if err := c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response)); err != nil {
 			c.hookAppliedAcks.pop(requestID)
 		}
+		return
 	case "mcp_message":
-		response, err := c.resolveMCPMessage(ctx, request)
-		if ctx.Err() != nil {
-			return
+		var mcpResp map[string]any
+		mcpResp, err = c.resolveMCPMessage(ctx, request)
+		if err == nil {
+			response = map[string]any{"mcp_response": mcpResp}
 		}
-		if err != nil {
-			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
-			return
-		}
-		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, map[string]any{
-			"mcp_response": response,
-		}))
 	case "elicitation":
-		response, err := c.resolveElicitation(ctx, request)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
-			return
-		}
-		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
+		response, err = c.resolveElicitation(ctx, request)
 	case "request_user_dialog":
-		response, err := c.resolveUserDialog(ctx, request)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
-			return
-		}
-		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
+		response, err = c.resolveUserDialog(ctx, request)
 	case "oauth_token_refresh":
-		response, err := c.resolveOAuthTokenRefresh(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
-			return
-		}
-		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
+		response, err = c.resolveOAuthTokenRefresh(ctx)
 	default:
-		_ = c.writeControlResponse(
-			ctx,
-			streams,
-			activeTransport,
-			protocol.NewControlErrorResponse(requestID, fmt.Sprintf("unsupported control request subtype: %s", subtype)),
-		)
+		err = fmt.Errorf("unsupported control request subtype: %s", subtype)
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlErrorResponse(requestID, err.Error()))
+		return
+	}
+	_ = c.writeControlResponse(ctx, streams, activeTransport, protocol.NewControlSuccessResponse(requestID, response))
 }
 
 func (c *sessionCore) writeControlResponse(ctx context.Context, streams *sessionStreams, activeTransport Transport, payload any) error {
@@ -594,7 +513,7 @@ func (c *sessionCore) sendControlRequest(
 		default:
 		}
 		c.pendingRequests.delete(requestID)
-		return nil, joinErrors(c.getReadError(), ErrNotConnected)
+		return nil, joinErrors(c.lifecycle.readError(), ErrNotConnected)
 	case <-waitContext.Done():
 		waitErr := fmt.Errorf("client: control request %s (%s): %w", request.Subtype, requestID, waitContext.Err())
 		if !c.pendingRequests.delete(requestID) {
@@ -617,18 +536,6 @@ func (c *sessionCore) writeControlCancelRequest(activeTransport Transport, reque
 		return wrapped
 	}
 	return nil
-}
-
-func (c *sessionCore) failPendingRequests(err error) {
-	c.pendingRequests.rejectAll(err)
-}
-
-func (c *sessionCore) setReadError(err error) {
-	c.lifecycle.setReadError(err)
-}
-
-func (c *sessionCore) getReadError() error {
-	return c.lifecycle.readError()
 }
 
 // ControlSubagent 只在 runtime 的当前 SDK MCP 调用期间操作当前会话的子智能体。
@@ -760,7 +667,7 @@ func attachInternalContext(payload map[string]any, reminder string) map[string]a
 	if reminder == "" {
 		return payload
 	}
-	result := cloneMap(payload)
+	result := jsonvalue.CloneMapOrEmpty(payload)
 	result[protocol.InternalContextPayloadKey] = reminder
 	return result
 }

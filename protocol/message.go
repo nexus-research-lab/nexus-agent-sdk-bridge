@@ -273,108 +273,53 @@ func (b UnknownBlock) RawPayload() map[string]any {
 	return jsonvalue.CloneMapOrEmpty(b.raw)
 }
 
-// AsTextBlock 将内容块断言为文本块。
-func AsTextBlock(block ContentBlock) (TextBlock, bool) {
-	switch value := block.(type) {
-	case TextBlock:
+func asContentBlock[T ContentBlock](block ContentBlock) (T, bool) {
+	switch value := any(block).(type) {
+	case T:
 		return value, true
-	case *TextBlock:
+	case *T:
 		if value != nil {
 			return *value, true
 		}
 	}
-	return TextBlock{}, false
+	var zero T
+	return zero, false
 }
+
+// AsTextBlock 将内容块断言为文本块。
+func AsTextBlock(block ContentBlock) (TextBlock, bool) { return asContentBlock[TextBlock](block) }
 
 // AsThinkingBlock 将内容块断言为思考块。
 func AsThinkingBlock(block ContentBlock) (ThinkingBlock, bool) {
-	switch value := block.(type) {
-	case ThinkingBlock:
-		return value, true
-	case *ThinkingBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return ThinkingBlock{}, false
+	return asContentBlock[ThinkingBlock](block)
 }
 
 // AsImageBlock 将内容块断言为图片块。
-func AsImageBlock(block ContentBlock) (ImageBlock, bool) {
-	switch value := block.(type) {
-	case ImageBlock:
-		return value, true
-	case *ImageBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return ImageBlock{}, false
-}
+func AsImageBlock(block ContentBlock) (ImageBlock, bool) { return asContentBlock[ImageBlock](block) }
 
 // AsDocumentBlock 将内容块断言为文档块。
 func AsDocumentBlock(block ContentBlock) (DocumentBlock, bool) {
-	switch value := block.(type) {
-	case DocumentBlock:
-		return value, true
-	case *DocumentBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return DocumentBlock{}, false
+	return asContentBlock[DocumentBlock](block)
 }
 
 // AsSearchResultBlock 将内容块断言为搜索结果块。
 func AsSearchResultBlock(block ContentBlock) (SearchResultBlock, bool) {
-	switch value := block.(type) {
-	case SearchResultBlock:
-		return value, true
-	case *SearchResultBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return SearchResultBlock{}, false
+	return asContentBlock[SearchResultBlock](block)
 }
 
 // AsResourceLinkBlock 将内容块断言为资源链接块。
 func AsResourceLinkBlock(block ContentBlock) (ResourceLinkBlock, bool) {
-	switch value := block.(type) {
-	case ResourceLinkBlock:
-		return value, true
-	case *ResourceLinkBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return ResourceLinkBlock{}, false
+	return asContentBlock[ResourceLinkBlock](block)
 }
 
 // AsToolUseBlock 将内容块断言为工具调用块。
 func AsToolUseBlock(block ContentBlock) (ToolUseBlock, bool) {
-	switch value := block.(type) {
-	case ToolUseBlock:
-		return value, true
-	case *ToolUseBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return ToolUseBlock{}, false
+	return asContentBlock[ToolUseBlock](block)
 }
 
 // AsToolResultBlock 将内容块断言为工具结果块。
 func AsToolResultBlock(block ContentBlock) (ToolResultBlock, bool) {
-	switch value := block.(type) {
-	case ToolResultBlock:
-		return value, true
-	case *ToolResultBlock:
-		if value != nil {
-			return *value, true
-		}
-	}
-	return ToolResultBlock{}, false
+	return asContentBlock[ToolResultBlock](block)
 }
 
 // FirstTextBlockText 返回首个文本块的文本内容。
@@ -991,43 +936,20 @@ type ResultMessage struct {
 }
 
 func decodeResultMessage(payload map[string]any) *ResultMessage {
-	return &ResultMessage{
-		Subtype:        jsonvalue.StringValue(payload["subtype"]),
-		DurationMS:     jsonvalue.IntValue(payload["duration_ms"]),
-		DurationAPIMS:  jsonvalue.IntValue(payload["duration_api_ms"]),
-		IsError:        jsonvalue.BoolValue(payload["is_error"]),
-		NumTurns:       jsonvalue.IntValue(payload["num_turns"]),
-		Result:         jsonvalue.StringValue(payload["result"]),
-		StopReason:     payload["stop_reason"],
-		TerminalReason: jsonvalue.StringValue(payload["terminal_reason"]),
-		TotalCostUSD:   jsonvalue.FloatValue(payload["total_cost_usd"]),
-		Usage:          jsonvalue.MapValue(payload["usage"]),
-		// nxs 使用 canonical snake_case，Claude Code 的公开 SDK 协议使用
-		// modelUsage。这里只对公共字段显式兼容，避免全局键名转换污染控制协议。
-		ModelUsage:        jsonvalue.MapValue(jsonvalue.FirstNonNil(payload["model_usage"], payload["modelUsage"])),
-		PermissionDenials: decodePermissionDenials(payload["permission_denials"]),
-		Errors:            jsonvalue.StringSliceValue(payload["errors"]),
-		StructuredOutput:  payload["structured_output"],
-		FastModeState:     jsonvalue.StringValue(payload["fast_mode_state"]),
-		Additional:        payload,
-	}
-}
-
-func decodePermissionDenials(raw any) []PermissionDenial {
-	items := jsonvalue.SliceValue(raw)
-	results := make([]PermissionDenial, 0, len(items))
-	for _, item := range items {
-		payload := jsonvalue.MapValue(item)
-		if len(payload) == 0 {
-			continue
+	msg := jsonvalue.DecodeMapInto[ResultMessage](payload)
+	msg.StopReason = payload["stop_reason"]
+	msg.StructuredOutput = payload["structured_output"]
+	msg.Usage = jsonvalue.MapValue(payload["usage"])
+	// nxs 使用 canonical snake_case，Claude Code 的公开 SDK 协议使用
+	// modelUsage。这里只对公共字段显式兼容，避免全局键名转换污染控制协议。
+	msg.ModelUsage = jsonvalue.MapValue(jsonvalue.FirstNonNil(payload["model_usage"], payload["modelUsage"]))
+	for i := range msg.PermissionDenials {
+		if msg.PermissionDenials[i].ToolInput == nil {
+			msg.PermissionDenials[i].ToolInput = map[string]any{}
 		}
-		results = append(results, PermissionDenial{
-			ToolName:  jsonvalue.StringValue(payload["tool_name"]),
-			ToolUseID: jsonvalue.StringValue(payload["tool_use_id"]),
-			ToolInput: jsonvalue.MapValue(payload["tool_input"]),
-		})
 	}
-	return results
+	msg.Additional = payload
+	return &msg
 }
 
 // InitMCPServerStatus 表示 init 消息中的 MCP 服务状态。
@@ -1200,45 +1122,36 @@ func decodeSystemMessage(payload map[string]any) *SystemMessage {
 
 	switch system.Subtype {
 	case "init":
-		claudeCodeVersion := jsonvalue.StringValue(payload["claude_code_version"])
-		system.Init = &InitSystemMessage{
-			Agents:            jsonvalue.StringSliceValue(payload["agents"]),
-			APIKeySource:      jsonvalue.FirstNonEmptyString(payload["api_key_source"], payload["apiKeySource"]),
-			Betas:             jsonvalue.StringSliceValue(payload["betas"]),
-			RuntimeVersion:    jsonvalue.FirstNonEmptyString(payload["runtime_version"], claudeCodeVersion),
-			ClaudeCodeVersion: claudeCodeVersion,
-			CWD:               jsonvalue.StringValue(payload["cwd"]),
-			Tools:             jsonvalue.StringSliceValue(payload["tools"]),
-			MCPServers:        decodeMCPServerStatus(payload["mcp_servers"]),
-			Model:             jsonvalue.StringValue(payload["model"]),
-			PermissionMode:    permission.Mode(jsonvalue.FirstNonEmptyString(payload["permission_mode"], payload["permissionMode"])),
-			SlashCommands:     jsonvalue.StringSliceValue(payload["slash_commands"]),
-			OutputStyle:       jsonvalue.StringValue(payload["output_style"]),
-			Skills:            jsonvalue.StringSliceValue(payload["skills"]),
-			Plugins:           decodeInitPlugins(payload["plugins"]),
-			FastModeState:     jsonvalue.StringValue(payload["fast_mode_state"]),
-			Additional:        payload,
+		init := jsonvalue.DecodeMapInto[InitSystemMessage](payload)
+		if init.APIKeySource == "" {
+			init.APIKeySource = jsonvalue.StringValue(payload["apiKeySource"])
 		}
+		if init.RuntimeVersion == "" {
+			init.RuntimeVersion = init.ClaudeCodeVersion
+		}
+		if init.PermissionMode == "" {
+			init.PermissionMode = permission.Mode(jsonvalue.StringValue(payload["permissionMode"]))
+		}
+		init.Additional = payload
+		system.Init = &init
 	case "status":
-		system.Status = &StatusSystemMessage{
-			Status:         jsonvalue.StringValue(payload["status"]),
-			PermissionMode: permission.Mode(jsonvalue.FirstNonEmptyString(payload["permission_mode"], payload["permissionMode"])),
-			Additional:     payload,
+		st := jsonvalue.DecodeMapInto[StatusSystemMessage](payload)
+		if st.PermissionMode == "" {
+			st.PermissionMode = permission.Mode(jsonvalue.StringValue(payload["permissionMode"]))
 		}
+		st.Additional = payload
+		system.Status = &st
 	case "informational":
-		system.Informational = &InformationalSystemMessage{
-			Content:             jsonvalue.StringValue(payload["content"]),
-			Level:               jsonvalue.StringValue(payload["level"]),
-			ToolUseID:           jsonvalue.StringValue(payload["tool_use_id"]),
-			PreventContinuation: jsonvalue.BoolValue(payload["prevent_continuation"]),
-			Additional:          payload,
-		}
+		info := jsonvalue.DecodeMapInto[InformationalSystemMessage](payload)
+		info.Additional = payload
+		system.Informational = &info
 	case "memory_saved":
-		system.MemorySaved = &MemorySavedMessage{
-			Verb:         jsonvalue.StringValue(payload["verb"]),
-			WrittenPaths: jsonvalue.StringSliceValue(jsonvalue.FirstNonNil(payload["written_paths"], payload["writtenPaths"])),
-			Additional:   payload,
+		mem := jsonvalue.DecodeMapInto[MemorySavedMessage](payload)
+		if len(mem.WrittenPaths) == 0 {
+			mem.WrittenPaths = jsonvalue.StringSliceValue(payload["writtenPaths"])
 		}
+		mem.Additional = payload
+		system.MemorySaved = &mem
 	case "task_started":
 		system.TaskStarted = decodeTaskStartedMessage(payload)
 	case "task_progress":
@@ -1246,29 +1159,16 @@ func decodeSystemMessage(payload map[string]any) *SystemMessage {
 	case "task_notification":
 		system.TaskNotification = decodeTaskNotificationMessage(payload)
 	case "task_updated":
-		system.TaskUpdated = decodeTaskUpdatedMessage(payload)
+		msg := jsonvalue.DecodeMapInto[TaskUpdatedMessage](payload)
+		msg.Patch.Additional = jsonvalue.MapValue(payload["patch"])
+		msg.Status = msg.Patch.Status
+		msg.Additional = payload
+		system.TaskUpdated = &msg
 	case SystemSubtypeInputConsumed:
 		system.InputConsumed = &InputConsumedMessage{InputIDs: jsonvalue.StringSliceValue(payload["input_ids"])}
 	}
 
 	return system
-}
-
-func decodeInitPlugins(raw any) []InitPlugin {
-	items := jsonvalue.SliceValue(raw)
-	plugins := make([]InitPlugin, 0, len(items))
-	for _, item := range items {
-		payload := jsonvalue.MapValue(item)
-		if len(payload) == 0 {
-			continue
-		}
-		plugins = append(plugins, InitPlugin{
-			Name:   jsonvalue.StringValue(payload["name"]),
-			Path:   jsonvalue.StringValue(payload["path"]),
-			Source: jsonvalue.StringValue(payload["source"]),
-		})
-	}
-	return plugins
 }
 
 func normalizeSDKAssistantMessageError(raw string, status *int) string {
@@ -1313,105 +1213,22 @@ func normalizeSDKAssistantMessageError(raw string, status *int) string {
 	}
 }
 
-func decodeMCPServerStatus(raw any) []InitMCPServerStatus {
-	items := jsonvalue.SliceValue(raw)
-	servers := make([]InitMCPServerStatus, 0, len(items))
-	for _, item := range items {
-		payload := jsonvalue.MapValue(item)
-		if len(payload) == 0 {
-			continue
-		}
-		servers = append(servers, InitMCPServerStatus{
-			Name:   jsonvalue.StringValue(payload["name"]),
-			Status: jsonvalue.StringValue(payload["status"]),
-		})
-	}
-	return servers
-}
-
 func decodeTaskStartedMessage(payload map[string]any) *TaskStartedMessage {
-	return &TaskStartedMessage{
-		TaskID:         jsonvalue.StringValue(payload["task_id"]),
-		ToolUseID:      jsonvalue.StringValue(payload["tool_use_id"]),
-		AgentID:        jsonvalue.StringValue(payload["agent_id"]),
-		AgentType:      jsonvalue.StringValue(payload["agent_type"]),
-		ChildSessionID: jsonvalue.StringValue(payload["child_session_id"]),
-		Description:    jsonvalue.StringValue(payload["description"]),
-		TaskType:       jsonvalue.StringValue(payload["task_type"]),
-		WorkflowName:   jsonvalue.StringValue(payload["workflow_name"]),
-		OutputFile:     jsonvalue.StringValue(payload["output_file"]),
-		ParentTaskID:   jsonvalue.StringValue(payload["parent_task_id"]),
-		Prompt:         jsonvalue.StringValue(payload["prompt"]),
-		Additional:     payload,
-	}
+	msg := jsonvalue.DecodeMapInto[TaskStartedMessage](payload)
+	msg.Additional = payload
+	return &msg
 }
 
 func decodeTaskProgressMessage(payload map[string]any) *TaskProgressMessage {
-	return &TaskProgressMessage{
-		TaskID:         jsonvalue.StringValue(payload["task_id"]),
-		ToolUseID:      jsonvalue.StringValue(payload["tool_use_id"]),
-		AgentID:        jsonvalue.StringValue(payload["agent_id"]),
-		AgentType:      jsonvalue.StringValue(payload["agent_type"]),
-		ChildSessionID: jsonvalue.StringValue(payload["child_session_id"]),
-		Description:    jsonvalue.StringValue(payload["description"]),
-		TaskType:       jsonvalue.StringValue(payload["task_type"]),
-		LastToolName:   jsonvalue.StringValue(payload["last_tool_name"]),
-		ParentTaskID:   jsonvalue.StringValue(payload["parent_task_id"]),
-		Summary:        jsonvalue.StringValue(payload["summary"]),
-		Usage:          decodeTaskUsage(payload["usage"]),
-		Additional:     payload,
-	}
+	msg := jsonvalue.DecodeMapInto[TaskProgressMessage](payload)
+	msg.Additional = payload
+	return &msg
 }
 
 func decodeTaskNotificationMessage(payload map[string]any) *TaskNotificationMessage {
-	return &TaskNotificationMessage{
-		RunGeneration:  jsonvalue.IntValue(payload["run_generation"]),
-		TaskID:         jsonvalue.StringValue(payload["task_id"]),
-		ToolUseID:      jsonvalue.StringValue(payload["tool_use_id"]),
-		AgentID:        jsonvalue.StringValue(payload["agent_id"]),
-		AgentType:      jsonvalue.StringValue(payload["agent_type"]),
-		ChildSessionID: jsonvalue.StringValue(payload["child_session_id"]),
-		ParentTaskID:   jsonvalue.StringValue(payload["parent_task_id"]),
-		Status:         jsonvalue.StringValue(payload["status"]),
-		OutputFile:     jsonvalue.StringValue(payload["output_file"]),
-		Summary:        jsonvalue.StringValue(payload["summary"]),
-		TranscriptPath: jsonvalue.StringValue(payload["transcript_path"]),
-		Usage:          decodeTaskUsage(payload["usage"]),
-		Additional:     payload,
-	}
-}
-
-func decodeTaskUpdatedMessage(payload map[string]any) *TaskUpdatedMessage {
-	patch := decodeTaskUpdatedPatch(payload["patch"])
-	return &TaskUpdatedMessage{
-		RunGeneration: jsonvalue.IntValue(payload["run_generation"]),
-		TaskID:        jsonvalue.StringValue(payload["task_id"]),
-		Patch:         patch,
-		Status:        patch.Status,
-		Additional:    payload,
-	}
-}
-
-func decodeTaskUpdatedPatch(raw any) TaskUpdatedPatch {
-	payload := jsonvalue.MapValue(raw)
-	return TaskUpdatedPatch{
-		Status:         jsonvalue.StringValue(payload["status"]),
-		Description:    jsonvalue.StringValue(payload["description"]),
-		EndTime:        int64(jsonvalue.IntValue(payload["end_time"])),
-		TotalPausedMS:  jsonvalue.IntValue(payload["total_paused_ms"]),
-		Error:          jsonvalue.StringValue(payload["error"]),
-		IsBackgrounded: jsonvalue.BoolValue(payload["is_backgrounded"]),
-		Additional:     payload,
-	}
-}
-
-func decodeTaskUsage(raw any) TaskUsage {
-	payload := jsonvalue.MapValue(raw)
-	return TaskUsage{
-		TotalTokens: jsonvalue.IntValue(payload["total_tokens"]),
-		ToolUses:    jsonvalue.IntValue(payload["tool_uses"]),
-		DurationMS:  jsonvalue.IntValue(payload["duration_ms"]),
-	}
+	msg := jsonvalue.DecodeMapInto[TaskNotificationMessage](payload)
+	msg.Additional = payload
+	return &msg
 }
 
 // ParseMessage 解析原始 JSON 消息。
@@ -1485,24 +1302,16 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 		}
 	case MessageTypeStreamRequestStart:
 	case MessageTypeToolProgress:
-		message.ToolProgress = &ToolProgressMessage{
-			ToolUseID:          jsonvalue.StringValue(payload["tool_use_id"]),
-			ToolName:           jsonvalue.StringValue(payload["tool_name"]),
-			ParentToolUseID:    jsonvalue.StringPointer(payload["parent_tool_use_id"]),
-			ElapsedTimeSeconds: jsonvalue.FloatValue(payload["elapsed_time_seconds"]),
-			TaskID:             jsonvalue.StringValue(payload["task_id"]),
-			Additional:         payload,
-		}
+		msg := jsonvalue.DecodeMapInto[ToolProgressMessage](payload)
+		msg.ParentToolUseID = message.ParentToolUseID
+		msg.Additional = payload
+		message.ToolProgress = &msg
 	case MessageTypeToolUseSummary:
-		message.ToolUseSummary = &ToolUseSummaryMessage{
-			Summary:             jsonvalue.StringValue(payload["summary"]),
-			PrecedingToolUseIDs: jsonvalue.StringSliceValue(payload["preceding_tool_use_ids"]),
-			Additional:          payload,
-		}
+		msg := jsonvalue.DecodeMapInto[ToolUseSummaryMessage](payload)
+		msg.Additional = payload
+		message.ToolUseSummary = &msg
 	case MessageTypeRateLimitEvent:
-		message.RateLimit = &RateLimitEvent{
-			RateLimitInfo: jsonvalue.MapValue(payload["rate_limit_info"]),
-		}
+		message.RateLimit = &RateLimitEvent{RateLimitInfo: jsonvalue.MapValue(payload["rate_limit_info"])}
 	case MessageTypeTaskStarted:
 		message.TaskStarted = decodeTaskStartedMessage(payload)
 	case MessageTypeTaskProgress:
@@ -1510,16 +1319,12 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 	case MessageTypeTaskNotification:
 		message.TaskNotification = decodeTaskNotificationMessage(payload)
 	case MessageTypePromptSuggestion:
-		message.PromptSuggestion = &PromptSuggestionMessage{
-			Suggestion: jsonvalue.StringValue(payload["suggestion"]),
-		}
+		message.PromptSuggestion = &PromptSuggestionMessage{Suggestion: jsonvalue.StringValue(payload["suggestion"])}
 	case MessageTypeAuthStatus:
-		message.AuthStatus = &AuthStatusMessage{
-			IsAuthenticating: jsonvalue.BoolValue(payload["is_authenticating"]) || jsonvalue.BoolValue(payload["isAuthenticating"]),
-			Output:           jsonvalue.StringSliceValue(payload["output"]),
-			Error:            jsonvalue.StringValue(payload["error"]),
-			Additional:       payload,
-		}
+		msg := jsonvalue.DecodeMapInto[AuthStatusMessage](payload)
+		msg.IsAuthenticating = msg.IsAuthenticating || jsonvalue.BoolValue(payload["isAuthenticating"])
+		msg.Additional = payload
+		message.AuthStatus = &msg
 	default:
 	}
 	message.RuntimeLifecycle = DeriveRuntimeLifecycleEvents(message)
@@ -1528,37 +1333,17 @@ func DecodeMessage(payload map[string]any) (ReceivedMessage, error) {
 }
 
 func decodeAttachmentMessage(payload map[string]any) *AttachmentMessage {
-	attachmentPayload := jsonvalue.MapValue(payload["attachment"])
-	if len(attachmentPayload) == 0 {
-		attachmentPayload = payload
+	att := jsonvalue.MapValue(payload["attachment"])
+	if len(att) == 0 {
+		att = payload
 	}
-	origin := map[string]any{}
-	if originMap, ok := jsonvalue.AnyMap(attachmentPayload["origin"]); ok && len(originMap) > 0 {
-		origin = originMap
-	}
-	return &AttachmentMessage{
-		Type:        jsonvalue.StringValue(attachmentPayload["type"]),
-		Content:     attachmentPayload["content"],
-		Data:        attachmentPayload["data"],
-		Message:     jsonvalue.StringValue(attachmentPayload["message"]),
-		Prompt:      jsonvalue.StringValue(attachmentPayload["prompt"]),
-		PromptRaw:   attachmentPayload["prompt"],
-		SourceUUID:  jsonvalue.StringValue(attachmentPayload["source_uuid"]),
-		ToolUseID:   jsonvalue.StringValue(attachmentPayload["tool_use_id"]),
-		HookName:    jsonvalue.StringValue(attachmentPayload["hook_name"]),
-		HookEvent:   hook.Event(jsonvalue.StringValue(attachmentPayload["hook_event"])),
-		Command:     jsonvalue.StringValue(attachmentPayload["command"]),
-		CommandMode: jsonvalue.StringValue(attachmentPayload["command_mode"]),
-		Stdout:      jsonvalue.StringValue(attachmentPayload["stdout"]),
-		Stderr:      jsonvalue.StringValue(attachmentPayload["stderr"]),
-		ExitCode:    jsonvalue.IntPointer(attachmentPayload["exit_code"]),
-		DurationMS:  jsonvalue.IntPointer(attachmentPayload["duration_ms"]),
-		TurnCount:   jsonvalue.IntValue(attachmentPayload["turn_count"]),
-		MaxTurns:    jsonvalue.IntValue(attachmentPayload["max_turns"]),
-		IsMeta:      jsonvalue.BoolValue(attachmentPayload["is_meta"]),
-		Origin:      origin,
-		Additional:  attachmentPayload,
-	}
+	msg := jsonvalue.DecodeMapInto[AttachmentMessage](att)
+	msg.Content = att["content"]
+	msg.Data = att["data"]
+	msg.PromptRaw = att["prompt"]
+	msg.Origin = jsonvalue.MapValue(att["origin"])
+	msg.Additional = att
+	return &msg
 }
 
 func decodeConversationEnvelope(raw any) ConversationEnvelope {

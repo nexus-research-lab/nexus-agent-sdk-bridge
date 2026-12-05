@@ -52,7 +52,7 @@ func (o Options) WithTransport(transport Transport) Options {
 
 // WithDirectConnect 使用 direct-connect transport 连接远端 bridge 会话。
 func (o Options) WithDirectConnect(options DirectConnectOptions) Options {
-	o.DirectConnect = cloneDirectConnectOptions(&options)
+	o.DirectConnect = clonePtr(&options)
 	o.Transport = nil
 	return o
 }
@@ -335,7 +335,7 @@ func (o Options) WithMaxThinkingTokens(tokens int) Options {
 
 // WithThinking 设置思考模式。
 func (o Options) WithThinking(thinking *ThinkingConfig) Options {
-	o.Runtime.Thinking = cloneThinkingConfig(thinking)
+	o.Runtime.Thinking = clonePtr(thinking)
 	return o
 }
 
@@ -395,13 +395,13 @@ func (o Options) AddDirectory(directory string) Options {
 
 // WithMCPServers 批量设置 MCP 服务。
 func (o Options) WithMCPServers(servers map[string]mcp.ServerConfig) Options {
-	o.MCP.Servers = cloneMCPServerConfigs(servers)
+	o.MCP.Servers = cloneMapOrNil(servers)
 	return o
 }
 
 // WithMCPServer 添加或替换单个 MCP 服务。
 func (o Options) WithMCPServer(name string, config mcp.ServerConfig) Options {
-	o.MCP.Servers = cloneMCPServerConfigs(o.MCP.Servers)
+	o.MCP.Servers = cloneMapOrNil(o.MCP.Servers)
 	if o.MCP.Servers == nil {
 		o.MCP.Servers = map[string]mcp.ServerConfig{}
 	}
@@ -423,13 +423,13 @@ func (o Options) WithStrictMCPConfig(enabled bool) Options {
 
 // WithEnv 批量设置环境变量。
 func (o Options) WithEnv(env map[string]string) Options {
-	o.Env = cloneStringMap(env)
+	o.Env = cloneMapOrNil(env)
 	return o
 }
 
 // AddEnv 追加环境变量。
 func (o Options) AddEnv(key string, value string) Options {
-	o.Env = cloneStringMap(o.Env)
+	o.Env = cloneMapOrNil(o.Env)
 	if o.Env == nil {
 		o.Env = map[string]string{}
 	}
@@ -464,13 +464,13 @@ func (o Options) WithRuntimeConfig(config *RuntimeConfig) Options {
 
 // WithExtraArgs 批量设置额外参数。
 func (o Options) WithExtraArgs(args map[string]string) Options {
-	o.ExtraArgs = cloneStringMap(args)
+	o.ExtraArgs = cloneMapOrNil(args)
 	return o
 }
 
 // AddExtraArg 追加额外参数。
 func (o Options) AddExtraArg(key string, value string) Options {
-	o.ExtraArgs = cloneStringMap(o.ExtraArgs)
+	o.ExtraArgs = cloneMapOrNil(o.ExtraArgs)
 	if o.ExtraArgs == nil {
 		o.ExtraArgs = map[string]string{}
 	}
@@ -544,13 +544,13 @@ func (o Options) AddHookMatcher(event hook.Event, matcher hook.Matcher) Options 
 
 // WithSDKMCPServers 批量设置 SDK MCP 服务。
 func (o Options) WithSDKMCPServers(servers map[string]mcp.SDKMCPServer) Options {
-	o.MCP.SDKServers = cloneSDKMCPServers(servers)
+	o.MCP.SDKServers = cloneMapOrNil(servers)
 	return o
 }
 
 // WithSDKMCPServer 添加或替换单个 SDK MCP 服务。
 func (o Options) WithSDKMCPServer(name string, server mcp.SDKMCPServer) Options {
-	o.MCP.SDKServers = cloneSDKMCPServers(o.MCP.SDKServers)
+	o.MCP.SDKServers = cloneMapOrNil(o.MCP.SDKServers)
 	if o.MCP.SDKServers == nil {
 		o.MCP.SDKServers = map[string]mcp.SDKMCPServer{}
 	}

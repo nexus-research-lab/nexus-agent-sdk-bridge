@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,7 +58,10 @@ func normalizeAPIRetrySystemMessage(message protocol.ReceivedMessage) protocol.R
 	if message.Subtype != "api_error" && message.System.Subtype != "api_error" {
 		return message
 	}
-	data := cloneAPIRetryData(message.System.Data)
+	data := maps.Clone(message.System.Data)
+	if data == nil {
+		data = map[string]any{}
+	}
 	data["subtype"] = "api_retry"
 	if _, ok := data["attempt"]; !ok {
 		if attempt := firstAPIRetryInt(data, "retryAttempt", "retry_attempt"); attempt > 0 {
@@ -94,14 +98,6 @@ func normalizeAPIRetrySystemMessage(message protocol.ReceivedMessage) protocol.R
 	message.System.Subtype = "api_retry"
 	message.System.Data = data
 	return message
-}
-
-func cloneAPIRetryData(source map[string]any) map[string]any {
-	result := map[string]any{}
-	for key, value := range source {
-		result[key] = value
-	}
-	return result
 }
 
 func firstAPIRetryInt(data map[string]any, keys ...string) int {

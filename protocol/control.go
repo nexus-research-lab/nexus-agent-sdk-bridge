@@ -471,12 +471,5 @@ func DismissUserDialog(payload map[string]any) UserDialogResponse {
 
 // ContentMap 将 UserDialogResponse 转换为控制协议所需的 map。
 func (r UserDialogResponse) ContentMap() map[string]any {
-	if r == nil {
-		return map[string]any{}
-	}
-	result := make(map[string]any, len(r))
-	for key, value := range r {
-		result[key] = jsonvalue.CloneValue(value)
-	}
-	return result
+	return jsonvalue.CloneMapOrEmpty(r)
 }
