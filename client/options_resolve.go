@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,6 +123,9 @@ func (o Options) normalized() (Options, error) {
 		result.Callbacks.Diagnostics = stderrDiagnosticHandler
 	}
 	if err := result.resolveRuntimeCommand(); err != nil {
+		return Options{}, err
+	}
+	if err := result.normalizeSessionDir(); err != nil {
 		return Options{}, err
 	}
 	if result.Runtime.Kind == RuntimeClaude && result.Session.Fork && result.Session.ID == "" {
@@ -677,4 +681,22 @@ func isAllHexZero(value string) bool {
 		}
 	}
 	return true
+}
+
+// normalizeSessionDir 只允许 nxs 进程 runtime 使用绝对数据目录：Claude Code 与远端直连
+// 都无法把会话文件放到宿主指定的位置，静默忽略会让 resume 找错目录。
+func (o *Options) normalizeSessionDir() error {
+	dir := strings.TrimSpace(o.Session.Dir)
+	if dir == "" {
+		o.Session.Dir = ""
+		return nil
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("client: session dir must be an absolute path: %q", dir)
+	}
+	if normalizedRuntimeKind(o.Runtime.Kind) != RuntimeNXS || o.DirectConnect != nil {
+		return &UnsupportedCapabilityError{Capability: CapabilitySessionDir}
+	}
+	o.Session.Dir = filepath.Clean(dir)
+	return nil
 }

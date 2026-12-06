@@ -227,6 +227,12 @@ func (o Options) WithSessionID(sessionID string) Options {
 	return o
 }
 
+// WithSessionDir 设置会话数据目录；transcript 与会话工件固定落在该目录，与 CWD 无关。仅 nxs 支持。
+func (o Options) WithSessionDir(dir string) Options {
+	o.Session.Dir = dir
+	return o
+}
+
 // WithResumeSessionAt 设置 resume 时截断到指定消息。
 func (o Options) WithResumeSessionAt(messageID string) Options {
 	o.Session.ResumeAt = messageID

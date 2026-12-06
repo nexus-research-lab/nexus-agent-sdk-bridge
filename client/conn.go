@@ -109,6 +109,11 @@ func (c *sessionCore) Connect(ctx context.Context) error {
 		closeErr := c.Disconnect(context.WithoutCancel(ctx))
 		return joinErrors(fmt.Errorf("运行时未确认必需沙箱能力，已停止连接；请升级运行时: %w", err), closeErr)
 	}
+	if normalizedOptions.Session.Dir != "" && !c.supports(CapabilitySessionDir) {
+		// 旧 nxs 会把未知 --session-dir 当作忽略参数，继续按 cwd 落盘；首条消息前停下。
+		closeErr := c.Disconnect(context.WithoutCancel(ctx))
+		return joinErrors(fmt.Errorf("运行时未确认会话数据目录能力，已停止连接；请升级运行时: %w", &UnsupportedCapabilityError{Capability: CapabilitySessionDir}), closeErr)
+	}
 	if normalizedOptions.Runtime.PermissionMode == permission.ModeAuto {
 		var modeErr error
 		if !c.supports(CapabilityAutoReview) {

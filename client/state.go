@@ -572,6 +572,8 @@ const (
 	CapabilityRuntimeConfig Capability = "runtime_config"
 	// CapabilityBaseSystemPrompt 表示 runtime 已按 SystemOptions.Base 替换内置静态底座（base_system_prompt_v1）。
 	CapabilityBaseSystemPrompt Capability = "base_system_prompt"
+	// CapabilitySessionDir 表示 runtime 已把会话文件固定在 SessionOptions.Dir（session_dir_v1）。
+	CapabilitySessionDir Capability = "session_dir"
 )
 
 const (
@@ -598,6 +600,7 @@ const (
 	runningInputProtocolCapability           = "running_input_v1"
 	runtimeConfigProtocolCapability          = protocol.CapabilityRuntimeConfigV1
 	baseSystemPromptProtocolCapability       = protocol.CapabilityBaseSystemPromptV1
+	sessionDirProtocolCapability             = protocol.CapabilitySessionDirV1
 )
 
 // InternalContextBlock 表示下一轮可注入的内部上下文块。
@@ -651,6 +654,8 @@ func (c *sessionCore) supports(capability Capability) bool {
 		return kind == RuntimeNXS && slices.Contains(caps, runtimeConfigProtocolCapability)
 	case CapabilityBaseSystemPrompt:
 		return kind == RuntimeNXS && slices.Contains(caps, baseSystemPromptProtocolCapability)
+	case CapabilitySessionDir:
+		return kind == RuntimeNXS && slices.Contains(caps, sessionDirProtocolCapability)
 	default:
 		if protocolCapability, ok := nxsSandboxProtocolCapability(capability); ok {
 			return kind == RuntimeNXS && slices.Contains(caps, protocolCapability)
