@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-07
+
 ### Added
 
 - Add `SessionOptions.Dir` / `Options.WithSessionDir` for nxs. The bridge passes it as `--session-dir`, so nxs stores the session transcript and its files in that directory instead of under the working directory's `projects/<slug>`, and resume keeps working after the working directory changes. The path must be absolute. The Claude runtime and direct connect cannot honour it and are rejected with `UnsupportedCapabilityError{CapabilitySessionDir}`. `Connect` also stops before the first message when nxs does not acknowledge the new `session_dir_v1` capability, because older nxs builds ignore the flag.
